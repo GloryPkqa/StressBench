@@ -87,10 +87,16 @@ class PlacementQueueTest {
         var defaults = StressBenchConfig.loadOrCreate(path);
         assertEquals(2, defaults.preloadConcurrency);
         assertEquals(90, defaults.preloadTimeoutSeconds);
+        // 1.2.0 strict validation: out-of-range values are rejected with diagnostics instead of silently clamped
         Files.writeString(path, "preload_concurrency = 99\npreload_timeout_seconds = 0\n");
-        var cfg = StressBenchConfig.loadOrCreate(path);
-        assertEquals(4, cfg.preloadConcurrency);
-        assertEquals(15, cfg.preloadTimeoutSeconds);
+        var invalid = StressBenchConfig.loadOrCreateValidated(path);
+        assertFalse(invalid.isValid());
+        assertEquals(2, invalid.issues().size());
+        Files.writeString(path, "preload_concurrency = 4\npreload_timeout_seconds = 15\n");
+        var valid = StressBenchConfig.loadOrCreateValidated(path);
+        assertTrue(valid.isValid());
+        assertEquals(4, valid.config().preloadConcurrency);
+        assertEquals(15, valid.config().preloadTimeoutSeconds);
     }
 
     @Test void individualTimeoutStartsWhenTicketIsActuallyRequested() {

@@ -3,40 +3,75 @@ package com.pkqa.stressbench;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.suggestion.SuggestionProvider;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.network.chat.Component;
 
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 
 public class StressBenchCommands {
+
+    private static final SuggestionProvider<CommandSourceStack> RUN_ID_SUGGESTIONS = (ctx, builder) -> {
+        String rem = builder.getRemaining().toLowerCase(Locale.ROOT);
+        for (String id : StressBenchMod.CONTROLLER.getCachedRunIds()) {
+            if (id.toLowerCase(Locale.ROOT).startsWith(rem)) {
+                builder.suggest(id);
+            }
+        }
+        return builder.buildFuture();
+    };
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(
             Commands.literal("stresstest")
                 .requires(src -> src.hasPermission(2))
-                .executes(ctx -> showHelp(ctx.getSource()))
+                .executes(ctx -> StressBenchMod.CONTROLLER.showMenu(ctx.getSource()))
+                .then(Commands.literal("menu")
+                    .executes(ctx -> StressBenchMod.CONTROLLER.showMenu(ctx.getSource())))
                 .then(Commands.literal("help")
-                    .executes(ctx -> showHelp(ctx.getSource())))
+                    .executes(ctx -> StressBenchMod.CONTROLLER.showHelp(ctx.getSource())))
                 .then(Commands.literal("reload")
                     .executes(ctx -> StressBenchMod.CONTROLLER.reloadConfigCommand(ctx.getSource())))
+                .then(Commands.literal("quick")
+                    .executes(ctx -> StressBenchMod.CONTROLLER.startPreset(ctx.getSource(), StressBenchEngine.Preset.QUICK, null))
+                    .then(Commands.argument("name", StringArgumentType.greedyString())
+                        .executes(ctx -> StressBenchMod.CONTROLLER.startPreset(
+                            ctx.getSource(), StressBenchEngine.Preset.QUICK, StringArgumentType.getString(ctx, "name")))))
+                .then(Commands.literal("normal")
+                    .executes(ctx -> StressBenchMod.CONTROLLER.startPreset(ctx.getSource(), StressBenchEngine.Preset.NORMAL, null))
+                    .then(Commands.argument("name", StringArgumentType.greedyString())
+                        .executes(ctx -> StressBenchMod.CONTROLLER.startPreset(
+                            ctx.getSource(), StressBenchEngine.Preset.NORMAL, StringArgumentType.getString(ctx, "name")))))
+                .then(Commands.literal("heavy")
+                    .executes(ctx -> StressBenchMod.CONTROLLER.startPreset(ctx.getSource(), StressBenchEngine.Preset.HEAVY, null))
+                    .then(Commands.argument("name", StringArgumentType.greedyString())
+                        .executes(ctx -> StressBenchMod.CONTROLLER.startPreset(
+                            ctx.getSource(), StressBenchEngine.Preset.HEAVY, StringArgumentType.getString(ctx, "name")))))
+                .then(buildPreviewNode())
                 .then(Commands.literal("start")
                     .executes(ctx -> StressBenchMod.CONTROLLER.startDefaultTest(ctx.getSource()))
+                    .then(Commands.literal("preview")
+                        .then(Commands.argument("previewId", StringArgumentType.word())
+                            .executes(ctx -> StressBenchMod.CONTROLLER.startPreview(
+                                ctx.getSource(), StringArgumentType.getString(ctx, "previewId")))))
+                    .then(Commands.literal("config")
+                        .executes(ctx -> StressBenchMod.CONTROLLER.startConfigDefaultTest(ctx.getSource())))
+                    .then(Commands.literal("default")
+                        .executes(ctx -> StressBenchMod.CONTROLLER.startConfigDefaultTest(ctx.getSource())))
                     .then(Commands.argument("startBots", IntegerArgumentType.integer(1, 500))
                         .then(Commands.argument("stepBots", IntegerArgumentType.integer(1, 200))
                             .then(Commands.argument("maxBots", IntegerArgumentType.integer(1, 500))
                                 .then(Commands.argument("holdSec", IntegerArgumentType.integer(5, 600))
-                                    .executes(ctx -> {
-                                        StressBenchConfig cfg = StressBenchMod.CONTROLLER.getConfig(ctx.getSource().getServer());
-                                        return StressBenchMod.CONTROLLER.startCustomTest(
-                                            ctx.getSource(),
-                                            IntegerArgumentType.getInteger(ctx, "startBots"),
-                                            IntegerArgumentType.getInteger(ctx, "stepBots"),
-                                            IntegerArgumentType.getInteger(ctx, "maxBots"),
-                                            IntegerArgumentType.getInteger(ctx, "holdSec"),
-                                            cfg.defaultWarmupSeconds
-                                        );
-                                    })
+                                    .executes(ctx -> StressBenchMod.CONTROLLER.startCustomTestOmittedWarmup(
+                                        ctx.getSource(),
+                                        IntegerArgumentType.getInteger(ctx, "startBots"),
+                                        IntegerArgumentType.getInteger(ctx, "stepBots"),
+                                        IntegerArgumentType.getInteger(ctx, "maxBots"),
+                                        IntegerArgumentType.getInteger(ctx, "holdSec")
+                                    ))
                                     .then(Commands.argument("warmupSec", IntegerArgumentType.integer(3, 120))
                                         .executes(ctx -> StressBenchMod.CONTROLLER.startCustomTest(
                                             ctx.getSource(),
@@ -52,18 +87,21 @@ public class StressBenchCommands {
                         )
                     )
                 )
-                .then(Commands.literal("continue")
-                    .executes(ctx -> StressBenchMod.CONTROLLER.confirmContinue(ctx.getSource())))
-                .then(Commands.literal("confirm")
-                    .executes(ctx -> StressBenchMod.CONTROLLER.confirmContinue(ctx.getSource())))
-                .then(Commands.literal("yes")
-                    .executes(ctx -> StressBenchMod.CONTROLLER.confirmContinue(ctx.getSource())))
+                .then(buildConfirmNode("confirm"))
+                .then(buildConfirmNode("continue"))
+                .then(buildConfirmNode("yes"))
                 .then(Commands.literal("cancel")
-                    .executes(ctx -> StressBenchMod.CONTROLLER.cancelPendingExplore(ctx.getSource())))
+                    .executes(ctx -> StressBenchMod.CONTROLLER.cancelPendingExplore(ctx.getSource()))
+                    .then(Commands.argument("token", StringArgumentType.word())
+                        .executes(ctx -> StressBenchMod.CONTROLLER.cancelWithToken(
+                            ctx.getSource(), StringArgumentType.getString(ctx, "token")))))
                 .then(Commands.literal("no")
-                    .executes(ctx -> StressBenchMod.CONTROLLER.stopTest(ctx.getSource(), "过载警告后管理员选择停止并出表")))
+                    .executes(ctx -> StressBenchMod.CONTROLLER.noCommand(ctx.getSource(), null))
+                    .then(Commands.argument("token", StringArgumentType.word())
+                        .executes(ctx -> StressBenchMod.CONTROLLER.noCommand(
+                            ctx.getSource(), StringArgumentType.getString(ctx, "token")))))
                 .then(Commands.literal("stop")
-                    .executes(ctx -> StressBenchMod.CONTROLLER.stopTest(ctx.getSource(), "管理员手动停止")))
+                    .executes(ctx -> StressBenchMod.CONTROLLER.stopTest(ctx.getSource(), "manual")))
                 .then(Commands.literal("status")
                     .executes(ctx -> StressBenchMod.CONTROLLER.printStatus(ctx.getSource())))
                 .then(Commands.literal("cleanup")
@@ -75,41 +113,110 @@ public class StressBenchCommands {
                             builder.suggest("idle");
                             builder.suggest("cluster");
                             builder.suggest("mixed");
+                            builder.suggest("default");
                             return builder.buildFuture();
                         })
                         .executes(ctx -> StressBenchMod.CONTROLLER.setMode(
-                            ctx.getSource(),
-                            StringArgumentType.getString(ctx, "modeName")
-                        ))
-                    )
-                )
+                            ctx.getSource(), StringArgumentType.getString(ctx, "modeName")))))
+                .then(Commands.literal("lang")
+                    .then(Commands.argument("language", StringArgumentType.word())
+                        .suggests((ctx, builder) -> {
+                            builder.suggest("zh_cn");
+                            builder.suggest("en_us");
+                            return builder.buildFuture();
+                        })
+                        .executes(ctx -> StressBenchMod.CONTROLLER.setLanguage(
+                            ctx.getSource(), StringArgumentType.getString(ctx, "language")))))
+                .then(Commands.literal("monitor")
+                    .executes(ctx -> StressBenchMod.CONTROLLER.monitorCommand(ctx.getSource(), "status"))
+                    .then(Commands.argument("action", StringArgumentType.word())
+                        .suggests((ctx, builder) -> {
+                            builder.suggest("on");
+                            builder.suggest("off");
+                            builder.suggest("status");
+                            return builder.buildFuture();
+                        })
+                        .executes(ctx -> StressBenchMod.CONTROLLER.monitorCommand(
+                            ctx.getSource(), StringArgumentType.getString(ctx, "action")))))
+                .then(Commands.literal("name")
+                    .then(Commands.argument("label", StringArgumentType.greedyString())
+                        .executes(ctx -> StressBenchMod.CONTROLLER.setName(
+                            ctx.getSource(), StringArgumentType.getString(ctx, "label")))))
+                .then(Commands.literal("last")
+                    .executes(ctx -> StressBenchMod.CONTROLLER.lastReport(ctx.getSource())))
+                .then(Commands.literal("history")
+                    .executes(ctx -> StressBenchMod.CONTROLLER.history(ctx.getSource(), 10))
+                    .then(Commands.argument("limit", IntegerArgumentType.integer(1, 30))
+                        .executes(ctx -> StressBenchMod.CONTROLLER.history(
+                            ctx.getSource(), IntegerArgumentType.getInteger(ctx, "limit")))))
+                .then(Commands.literal("compare")
+                    .executes(ctx -> StressBenchMod.CONTROLLER.compare(ctx.getSource(), null, null))
+                    .then(Commands.argument("baseId", StringArgumentType.string())
+                        .suggests(RUN_ID_SUGGESTIONS)
+                        .executes(ctx -> StressBenchMod.CONTROLLER.compare(
+                            ctx.getSource(), StringArgumentType.getString(ctx, "baseId"), null))
+                        .then(Commands.argument("candidateId", StringArgumentType.string())
+                            .suggests(RUN_ID_SUGGESTIONS)
+                            .executes(ctx -> StressBenchMod.CONTROLLER.compare(
+                                ctx.getSource(),
+                                StringArgumentType.getString(ctx, "baseId"),
+                                StringArgumentType.getString(ctx, "candidateId"))))))
         );
     }
 
-    private static int showHelp(CommandSourceStack source) {
-        StressBenchConfig cfg = StressBenchMod.CONTROLLER.getConfig(source.getServer());
-        String[] lines = new String[] {
-            "§6========== StressBench 服务端压测指令 ==========",
-            String.format(Locale.ROOT,
-                "§e/stresstest start §7- 按 config/stressbench.toml 默认阶梯压测 (%d→%d人, 步进%d, 采样%ds, 预热%ds)",
-                cfg.defaultStartBots, cfg.defaultMaxBots, cfg.defaultStepBots, cfg.defaultHoldSeconds, cfg.defaultWarmupSeconds),
-            "§7  (默认阶梯过载后自动停止、清假人并直接出表)",
-            "§e/stresstest start <起始> <步进> <上限> <每轮秒数> [预热秒数] §7- 自定义阶梯",
-            "§7  (自定义阶梯过载时会暂停警告，等待 /stresstest continue 或 stop)",
-            "§e/stresstest confirm §7(别名 §econtinue§7 / §eyes§7) - 二次确认旧图跑图或过载暂停后继续下一档",
-            "§e/stresstest cancel §7(别名 §eno§7) - 取消旧图启动或停止过载暂停",
-            "§e/stresstest stop §7(别名 §eno§7) - 停止压测、清理假人并立刻生成报告",
-            "§e/stresstest reload §7- 重载 config/stressbench.toml 配置文件",
-            "§e/stresstest mode explore|idle|cluster|mixed §7- 分散步行 / 分散驻留 / 聚集驻留 / 混合",
-            "§e/stresstest status §7- 查看当前实时性能指标 (TPS/MSPT/区块/实体/内存/GC/CPU)",
-            "§e/stresstest cleanup §7- 清理残留的压测假人",
-            "§7当前模式: §b" + StressBenchMod.CONTROLLER.getMode().displayName()
-                + " §7| 当前状态: §a" + StressBenchMod.CONTROLLER.getStateLabel(),
-            "§6================================================"
-        };
-        for (String line : lines) {
-            source.sendSuccess(() -> Component.literal(line), false);
-        }
-        return 1;
+    private static LiteralArgumentBuilder<CommandSourceStack> buildPreviewNode() {
+        return Commands.literal("preview")
+            .executes(ctx -> StressBenchMod.CONTROLLER.previewDefault(ctx.getSource(), false))
+            .then(Commands.literal("default")
+                .executes(ctx -> StressBenchMod.CONTROLLER.previewDefault(ctx.getSource(), false)))
+            .then(Commands.literal("config")
+                .executes(ctx -> StressBenchMod.CONTROLLER.previewDefault(ctx.getSource(), true)))
+            .then(Commands.literal("quick")
+                .executes(ctx -> StressBenchMod.CONTROLLER.previewPreset(ctx.getSource(), StressBenchEngine.Preset.QUICK)))
+            .then(Commands.literal("normal")
+                .executes(ctx -> StressBenchMod.CONTROLLER.previewPreset(ctx.getSource(), StressBenchEngine.Preset.NORMAL)))
+            .then(Commands.literal("heavy")
+                .executes(ctx -> StressBenchMod.CONTROLLER.previewPreset(ctx.getSource(), StressBenchEngine.Preset.HEAVY)))
+            .then(Commands.argument("startBots", IntegerArgumentType.integer(1, 500))
+                .then(Commands.argument("stepBots", IntegerArgumentType.integer(1, 200))
+                    .then(Commands.argument("maxBots", IntegerArgumentType.integer(1, 500))
+                        .then(Commands.argument("holdSec", IntegerArgumentType.integer(5, 600))
+                            .executes(ctx -> StressBenchMod.CONTROLLER.previewCustom(
+                                ctx.getSource(),
+                                IntegerArgumentType.getInteger(ctx, "startBots"),
+                                IntegerArgumentType.getInteger(ctx, "stepBots"),
+                                IntegerArgumentType.getInteger(ctx, "maxBots"),
+                                IntegerArgumentType.getInteger(ctx, "holdSec"),
+                                null
+                            ))
+                            .then(Commands.argument("warmupSec", IntegerArgumentType.integer(3, 120))
+                                .executes(ctx -> StressBenchMod.CONTROLLER.previewCustom(
+                                    ctx.getSource(),
+                                    IntegerArgumentType.getInteger(ctx, "startBots"),
+                                    IntegerArgumentType.getInteger(ctx, "stepBots"),
+                                    IntegerArgumentType.getInteger(ctx, "maxBots"),
+                                    IntegerArgumentType.getInteger(ctx, "holdSec"),
+                                    IntegerArgumentType.getInteger(ctx, "warmupSec")
+                                )))))));
+    }
+
+    private static LiteralArgumentBuilder<CommandSourceStack> buildConfirmNode(String literal) {
+        return Commands.literal(literal)
+            .executes(ctx -> StressBenchMod.CONTROLLER.confirmContinue(ctx.getSource()))
+            .then(Commands.argument("args", StringArgumentType.greedyString())
+                .executes(ctx -> {
+                    String raw = StringArgumentType.getString(ctx, "args").trim();
+                    String token = null;
+                    Set<String> flags = new HashSet<>();
+                    for (String part : raw.split("\\s+")) {
+                        String lower = part.toLowerCase(Locale.ROOT);
+                        if (lower.equals("heavy") || lower.equals("overlimit")) {
+                            flags.add(lower);
+                        } else if (token == null) {
+                            token = part;
+                        }
+                    }
+                    return StressBenchMod.CONTROLLER.confirmWithArgs(ctx.getSource(), token, flags);
+                }));
     }
 }

@@ -42,6 +42,11 @@ jobs:
           grep -Fx 'modId="bedsheet"' "$RUNNER_TEMP/stressbench.toml"
           jar tf "$jar" > "$RUNNER_TEMP/stressbench-files.txt"
           grep -Fx 'com/pkqa/stressbench/PlacementQueue.class' "$RUNNER_TEMP/stressbench-files.txt"
+          grep -Fx 'com/pkqa/stressbench/StressBenchEngine.class' "$RUNNER_TEMP/stressbench-files.txt"
+          grep -Fx 'com/pkqa/stressbench/HtmlReportRenderer.class' "$RUNNER_TEMP/stressbench-files.txt"
+          grep -Fx 'com/pkqa/stressbench/ReportHistory.class' "$RUNNER_TEMP/stressbench-files.txt"
+          grep -Fx 'stressbench/lang/zh_cn.properties' "$RUNNER_TEMP/stressbench-files.txt"
+          grep -Fx 'stressbench/lang/en_us.properties' "$RUNNER_TEMP/stressbench-files.txt"
           if grep -Eq '^(carpet|net/minecraft|org/junit)/' "$RUNNER_TEMP/stressbench-files.txt"; then
             echo 'Unexpected bundled dependencies'
             exit 1

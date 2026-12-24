@@ -4,22 +4,28 @@ import java.util.Locale;
 
 /** Layout and motion decisions are deterministic for a given scenario and bot index. */
 enum Scenario {
-    EXPLORE("分散步行", true),
-    IDLE("分散驻留", false),
-    CLUSTER("聚集驻留", false),
-    MIXED("混合步行与驻留", true);
+    EXPLORE("分散步行", "Dispersed Exploration", true),
+    IDLE("分散驻留", "Dispersed Idle", false),
+    CLUSTER("聚集驻留", "Clustered Idle", false),
+    MIXED("混合步行与驻留", "Mixed Walk & Idle", true);
 
     static final double GOLDEN_ANGLE = 2.399963229728653;
     final String key = name().toLowerCase(Locale.ROOT);
     final String desc;
+    final String descEn;
     final boolean explores;
 
-    Scenario(String desc, boolean explores) {
+    Scenario(String desc, String descEn, boolean explores) {
         this.desc = desc;
+        this.descEn = descEn;
         this.explores = explores;
     }
 
     String displayName() { return desc + " (" + key + ")"; }
+
+    String displayName(StressBenchI18n.Lang lang) {
+        return (lang == StressBenchI18n.Lang.EN_US ? descEn : desc) + " (" + key + ")";
+    }
 
     static Scenario parse(String key) {
         for (Scenario scenario : values()) if (scenario.key.equalsIgnoreCase(key)) return scenario;

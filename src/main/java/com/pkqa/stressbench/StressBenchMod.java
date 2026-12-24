@@ -20,14 +20,13 @@ public class StressBenchMod {
     public static final StressBenchController CONTROLLER = new StressBenchController();
 
     public StressBenchMod(IEventBus modEventBus) {
-        // 首次启动即确保 config/stressbench.toml 存在
-        StressBenchConfig.loadOrCreate(Path.of("config", "stressbench.toml"));
+        StressBenchConfig.loadOrCreateValidated(Path.of("config", "stressbench.toml"));
         NeoForge.EVENT_BUS.addListener(this::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this::onServerStarted);
         NeoForge.EVENT_BUS.addListener(this::onServerTickPre);
         NeoForge.EVENT_BUS.addListener(this::onServerTickPost);
         NeoForge.EVENT_BUS.addListener(this::onServerStopping);
-        LOGGER.info("[StressBench] 已加载（纯服务端压测 Mod，默认静默待命，配置文件: config/stressbench.toml，进服后使用 /stresstest start 手动开始）");
+        LOGGER.info("[StressBench] 1.2.0 已加载（纯服务端压测 Mod，默认静默待命，配置文件: config/stressbench.toml，进服后使用 /stresstest 打开菜单）");
     }
 
     private void onRegisterCommands(RegisterCommandsEvent event) {

@@ -28,9 +28,19 @@ class StressBenchTest {
     @Test
     void configHandlesBomCommentsAndBounds(@TempDir Path temp) throws Exception {
         Path config = temp.resolve("stressbench.toml");
+        // 1.2.0 strict validation: out-of-range and start > max conflicts are explicitly rejected
         Files.writeString(config, "\uFEFFdefault_mode = \"idle\" # keep mode\n"
             + "default_start_bots = 900\ndefault_max_bots = 1\n"
             + "default_step_bots = 0\ndefault_hold_seconds = 4\n"
+            + "custom_confirm_timeout_seconds = 0\n");
+        var bad = StressBenchConfig.loadOrCreateValidated(config);
+        assertFalse(bad.isValid());
+        assertTrue(bad.issues().size() >= 3);
+
+        // Valid boundary values with BOM and inline comments succeed cleanly
+        Files.writeString(config, "\uFEFFdefault_mode = \"idle\" # keep mode\n"
+            + "default_start_bots = 500\ndefault_max_bots = 500\n"
+            + "default_step_bots = 1\ndefault_hold_seconds = 5\n"
             + "custom_confirm_timeout_seconds = 0\n");
         StressBenchConfig cfg = StressBenchConfig.loadOrCreate(config);
         assertEquals("idle", cfg.defaultMode);
@@ -57,8 +67,9 @@ class StressBenchTest {
         assertEquals(10, t.gapMeanMs, 0.001);
         TierMetrics.ReportPaths files = TierMetrics.writeReports(temp, new StressBenchConfig(), true,
             List.of(t), "explore", 10, 10, 20, 5, 4, 8, 6, "test", "旧图强制跑图");
-        assertTrue(files.verdict.optimalBotText().startsWith("< 10 "));
-        assertTrue(files.verdict.maxBotText().startsWith("< 10 "));
+        // 1.2.0: failed starting tier states untested lower range instead of implying an upper bound
+        assertTrue(files.verdict.optimalBotText().contains("无达标档位") && files.verdict.optimalBotText().contains("未测"));
+        assertTrue(files.verdict.maxBotText().contains("无达标档位") && files.verdict.maxBotText().contains("未测"));
         assertTrue(Files.readString(files.mdPath).contains("旧图强制跑图"));
         List<String> csv = Files.readAllLines(files.csvPath);
         assertEquals(2, csv.size());
@@ -205,9 +216,14 @@ class StressBenchTest {
     @Test
     void roundLimitsAndInterferenceAreVisible(@TempDir Path temp) throws Exception {
         Path file = temp.resolve("stressbench.toml");
+        // 1.2.0 strict validation rejects out-of-range samples_per_tier (99 / 0) instead of clamping
         Files.writeString(file, "samples_per_tier=99\n");
-        assertEquals(5, StressBenchConfig.loadOrCreate(file).samplesPerTier);
+        assertFalse(StressBenchConfig.loadOrCreateValidated(file).isValid());
         Files.writeString(file, "samples_per_tier=0\n");
+        assertFalse(StressBenchConfig.loadOrCreateValidated(file).isValid());
+        Files.writeString(file, "samples_per_tier=5\n");
+        assertEquals(5, StressBenchConfig.loadOrCreate(file).samplesPerTier);
+        Files.writeString(file, "samples_per_tier=1\n");
         var cfg = StressBenchConfig.loadOrCreate(file);
         assertEquals(1, cfg.samplesPerTier);
         var a = new Trial(1, true, 10, 5, 3, 8.75, 4, 2, 1, 1, new double[]{1, 2}, new AlertMonitor.Counts(2, 1, 3), 4);
