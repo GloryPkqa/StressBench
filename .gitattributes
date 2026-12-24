@@ -3,3 +3,6 @@ gradlew text eol=lf
 gradlew.bat text eol=crlf
 *.ps1 text eol=crlf
 *.jar binary
+# These two resources are embedded verbatim in the release JAR.
+/LICENSE text eol=lf
+/src/main/resources/META-INF/neoforge.mods.toml text eol=lf
