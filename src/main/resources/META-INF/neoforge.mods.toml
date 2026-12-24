@@ -1,0 +1,35 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+
+[[mods]]
+modId="stressbench"
+version="${mod_version}"
+displayName="StressBench"
+authors="Pkqa"
+description='''
+Pure server-side NeoForge 1.21.1 stress testing and capacity benchmark mod.
+Manual command trigger only (/stresstest start).
+'''
+displayTest="IGNORE_SERVER_VERSION"
+
+[[dependencies.stressbench]]
+modId="neoforge"
+type="required"
+versionRange="[21.1,)"
+ordering="NONE"
+side="SERVER"
+
+[[dependencies.stressbench]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.21.2)"
+ordering="NONE"
+side="SERVER"
+
+[[dependencies.stressbench]]
+modId="bedsheet"
+type="required"
+versionRange="[0.2,)"
+ordering="AFTER"
+side="SERVER"

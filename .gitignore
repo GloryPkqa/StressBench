@@ -1,0 +1,27 @@
+# Build outputs
+build/
+out/
+dist/*.jar
+!dist/.gitkeep
+
+# Gradle
+.gradle/
+.gradletasknamecache
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+
+# Runtime / test artifacts
+run/
+runs/
+logs/
+reports/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

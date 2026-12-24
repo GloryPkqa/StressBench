@@ -1,0 +1,68 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.151'
+}
+
+group = 'com.pkqa.stressbench'
+version = mod_version
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+neoForge {
+    version = neo_version
+    mods {
+        stressbench {
+            sourceSet sourceSets.main
+        }
+    }
+    runs {
+        server {
+            server()
+            programArgument 'nogui'
+        }
+    }
+}
+
+repositories {
+    mavenCentral()
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = 'Modrinth'
+                url = 'https://api.modrinth.com/maven'
+            }
+        }
+        filter { includeModule 'maven.modrinth', 'bedsheet' }
+    }
+}
+
+dependencies {
+    implementation "maven.modrinth:bedsheet:${bedsheet_version_id}"
+    testImplementation 'org.apache.logging.log4j:log4j-core:2.22.1'
+    testImplementation platform('org.junit:junit-bom:5.12.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test', Test) {
+    useJUnitPlatform()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+tasks.named('processResources', ProcessResources) {
+    def values = [mod_version: project.version.toString()]
+    inputs.properties(values)
+    filteringCharset = 'UTF-8'
+    filesMatching('META-INF/neoforge.mods.toml') { expand(values) }
+}
+
+tasks.named('jar', Jar) {
+    archiveClassifier = "neoforge-${minecraft_version}"
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+    from('LICENSE') { rename { 'LICENSE-StressBench.txt' } }
+}

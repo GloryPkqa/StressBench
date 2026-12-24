@@ -1,0 +1,29 @@
+# StressBench 压测服务端配置文件 (config/stressbench.toml)
+# 修改后无需重启，进服执行 /stresstest reload（或直接 /stresstest start）即可生效
+
+[default_ladder]
+# /stresstest start（不带参数）时的默认假人阶梯配置
+default_start_bots = 10      # 起始假人数 (1~500)
+default_step_bots = 10       # 每档增加的假人数 (1~200)
+default_max_bots = 120       # 最高假人数上限 (1~500)
+default_hold_seconds = 45    # 每档正式采样秒数 (5~600)
+default_warmup_seconds = 15  # 每档假人生成后的预热稳定秒数 (3~120)
+default_mode = "explore"     # 默认模式: explore 分散步行 / idle 分散驻留 / cluster 聚集驻留 / mixed 混合
+samples_per_tier = 1         # 每档连续采样 1~5 轮，每轮重新预热。过载时优先保护服务器
+
+[thresholds]
+# 每轮的假人负载评级阈值，档位取最差一轮
+optimal_max_mspt_p95 = 32.0    # 流畅档: MSPT P95 上限 (ms)
+optimal_min_tps = 19.5         # 流畅档: TPS 下限
+acceptable_max_mspt_avg = 48.0 # 可用档: MSPT 均值上限 (ms)
+acceptable_min_tps = 18.0      # 可用档: TPS 下限
+
+[overload_policy]
+# 默认阶梯跑不动时：自动停止、清理假人并直接输出 CSV 与 Markdown 报告
+default_auto_stop_consecutive_overloads = 2  # 默认阶梯连续几档过载后自动停止并出表 (1~10)
+
+# 自定义阶梯 (/stresstest start <起始> <步进> <上限> <采样秒数> [预热秒数]) 过载时：
+# true  = 暂停加压并停止步行输入，发警告询问是否继续（/stresstest continue 或 /stresstest stop）
+# false = 与默认阶梯一样直接按熔断规则自动停止并出表
+custom_pause_on_overload = true
+custom_confirm_timeout_seconds = 90  # 等待确认超时秒数，超时自动停止并出表 (0=不超时)
