@@ -11,6 +11,10 @@ default_warmup_seconds = 15  # 每档假人生成后的预热稳定秒数 (3~120
 default_mode = "explore"     # 默认模式: explore 分散步行 / idle 分散驻留 / cluster 聚集驻留 / mixed 混合
 samples_per_tier = 1         # 每档连续采样 1~5 轮，每轮重新预热。过载时优先保护服务器
 
+[placement]
+preload_concurrency = 2      # 同时等待的起始区块数量 (1~4)，每 Tick 最多加入一个假人
+preload_timeout_seconds = 90 # 单个起始区块的等待上限 (15~300 秒)，超时停止并清理
+
 [thresholds]
 # 每轮的假人负载评级阈值，档位取最差一轮
 optimal_max_mspt_p95 = 32.0    # 流畅档: MSPT P95 上限 (ms)

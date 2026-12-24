@@ -9,6 +9,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
 
@@ -35,8 +36,7 @@ final class GroundBot {
     }
 
     // Search the starting chunk only. Ocean starts use the water surface if no dry land is available.
-    static BlockPos landing(ServerLevel level, Scenario.Route route) {
-        var chunk = level.getChunk(route.x() >> 4, route.z() >> 4);
+    static BlockPos landing(ServerLevel level, Scenario.Route route, LevelChunk chunk) {
         BlockPos dry = null, water = null;
         int dryDistance = Integer.MAX_VALUE, waterDistance = Integer.MAX_VALUE;
         for (int dx = -15; dx <= 15; dx++) {

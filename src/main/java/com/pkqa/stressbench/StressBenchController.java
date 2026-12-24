@@ -16,6 +16,9 @@ import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.TicketType;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.world.entity.Entity;
@@ -46,8 +49,13 @@ import java.util.stream.Stream;
 public class StressBenchController {
     public static final String BOT_PREFIX = "sb_bot_";
 
+    private static final TicketType<Integer> PLACEMENT_TICKET =
+        TicketType.create("stressbench_placement", Integer::compareTo);
+    private static final int TICKET_RADIUS = 2;
+
     public enum State {
         IDLE("待命"),
+        PREPARING("准备假人"),
         WARMUP("预热稳定"),
         HOLD("正式采样"),
         WAITING_CONFIRM("暂停等待确认");
@@ -113,6 +121,10 @@ public class StressBenchController {
     private int recentTickCount = 0;
 
     // Current HOLD tier accumulators
+    private final LoadGuard guard = new LoadGuard();
+    private PlacementQueue placement;
+    private long preparationStart, longestStep;
+    private final List<PlacementQueue.Stats> preparations = new ArrayList<>();
     private final TickWindow window = new TickWindow();
     private int sampleRound, minimumBots, externalPeak, realPeak;
     private AlertMonitor alerts;
@@ -444,6 +456,7 @@ public class StressBenchController {
         this.cfgHoldSec = holdSec;
         this.cfgWarmupSec = warmupSec;
         this.completedTiers.clear();
+        preparations.clear();
         this.consecutiveOverloadTiers = 0;
         this.currentTierIndex = 1;
         this.sampleRound = 1;
@@ -459,7 +472,7 @@ public class StressBenchController {
             broadcastAll(server, "§7过载策略：连续 " + config.defaultAutoStopConsecutiveOverloads + " 档过载或触发紧急熔断时，将自动停止、清理假人并§a直接出表§7。");
         }
 
-        beginTierWarmup(server);
+        beginRound(server);
         return 1;
     }
 
@@ -486,7 +499,7 @@ public class StressBenchController {
         broadcastAll(server, String.format(Locale.ROOT,
             "§a[StressBench] 已确认继续压测！§f即将进入第 §b%d §f档：§e%d 假人§f（请注意观察服务器负载）...",
             currentTierIndex, currentTargetBots));
-        beginTierWarmup(server);
+        beginRound(server);
         return 1;
     }
 
@@ -542,6 +555,10 @@ public class StressBenchController {
         String header;
         if (state == State.IDLE) {
             header = "§6[StressBench 实时状态] §7待命 (未在压测) | 模式: " + mode.displayName();
+        } else if (state == State.PREPARING) {
+            header = String.format(Locale.ROOT,
+                "§6[StressBench 实时状态] §e准备假人 %d/%d，等待区块 %d，已用 %.1f 秒，可用 /stresstest stop 取消",
+                snap.activeBots, currentTargetBots, placement.pending(), (System.nanoTime() - preparationStart) / 1e9);
         } else if (state == State.WAITING_CONFIRM) {
             long elapsedSec = (System.currentTimeMillis() - phaseStartMs) / 1000L;
             String timeoutInfo = config.customConfirmTimeoutSeconds > 0
@@ -608,7 +625,7 @@ public class StressBenchController {
         }
 
         for (GroundBot bot : trackedBots.values()) {
-            if (!bot.player.isRemoved()) bot.tick(server.getTickCount(), state == State.WAITING_CONFIRM);
+            if (!bot.player.isRemoved()) bot.tick(server.getTickCount(), state == State.WAITING_CONFIRM || state == State.PREPARING);
         }
 
         // ActionBar progress update every 2 seconds for real players
@@ -627,6 +644,15 @@ public class StressBenchController {
             return;
         }
 
+        boolean emergency = guard.record(nowNano, tickMs);
+        if (state != State.HOLD && emergency) {
+            finishAndReport(server, state.label + "阶段触发紧急熔断，5 秒窗口内 TPS 低于 10 或平均 MSPT 超过 85 ms");
+            return;
+        }
+        if (state == State.PREPARING) {
+            advancePlacement(server);
+            return;
+        }
         if (state == State.WARMUP) {
             if (phaseElapsedMs >= cfgWarmupSec * 1000L) {
                 beginTierHold(server);
@@ -642,20 +668,24 @@ public class StressBenchController {
                 recordSecondSample(server);
             }
 
-            if (window.seconds() >= cfgHoldSec) {
-                TierMetrics metrics = buildCurrentTierMetrics(server, true);
+            boolean complete = window.seconds() >= cfgHoldSec;
+            if (complete || emergency) {
+                TierMetrics metrics = buildCurrentTierMetrics(server, complete);
                 completedTiers.add(metrics);
-                broadcastTierSummary(server, metrics, false);
+                broadcastTierSummary(server, metrics, !complete);
+                if (emergency || metrics.emergencyOverload) {
+                    finishAndReport(server, "采样阶段触发紧急熔断，停止加压并清理假人");
+                    return;
+                }
                 if (metrics.trial.minimumBots() != currentTargetBots) {
                     finishAndReport(server, "采样人数不足，停止加压");
                     return;
                 }
 
-                boolean isOverloaded = metrics.grade == TierMetrics.Grade.OVERLOADED
-                    || metrics.severeOverload || metrics.emergencyOverload;
+                boolean isOverloaded = metrics.grade == TierMetrics.Grade.OVERLOADED || metrics.severeOverload;
                 if (!isOverloaded && sampleRound < config.samplesPerTier) {
                     sampleRound++;
-                    beginTierWarmup(server);
+                    beginRound(server);
                     return;
                 }
                 if (currentTargetBots >= cfgMaxBots) {
@@ -673,16 +703,11 @@ public class StressBenchController {
                     currentTierIndex++;
                     sampleRound = 1;
                     currentTargetBots = Math.min(cfgMaxBots, currentTargetBots + cfgStepBots);
-                    beginTierWarmup(server);
+                    beginRound(server);
                     return;
                 }
 
                 // Default ladder (or custom with custom_pause_on_overload=false): auto-stop & report
-                if (metrics.emergencyOverload) {
-                    broadcastAll(server, "§c[StressBench] 触发紧急保护熔断 (MSPT>85ms 或 TPS<10 或 内存>95%)，立刻停止加压、清理假人并直接出表！");
-                    finishAndReport(server, "默认阶梯触发紧急熔断保护 (档位 " + metrics.activeBots + " 人严重过载)，自动停止并出表");
-                    return;
-                }
                 if (isOverloaded) {
                     consecutiveOverloadTiers++;
                 } else {
@@ -701,7 +726,7 @@ public class StressBenchController {
                 currentTierIndex++;
                 sampleRound = 1;
                 currentTargetBots = Math.min(cfgMaxBots, currentTargetBots + cfgStepBots);
-                beginTierWarmup(server);
+                beginRound(server);
             }
         }
     }
@@ -753,12 +778,64 @@ public class StressBenchController {
         broadcastAll(server, "§c=========================================================");
     }
 
-    private void beginTierWarmup(MinecraftServer server) {
-        state = State.WARMUP;
-        alerts.begin(trackedBots.keySet());
+    private void beginRound(MinecraftServer server) {
         lastActionBarWallMs = 0L;
+        alerts.begin(trackedBots.keySet());
+        if (sampleRound > 1) {
+            beginWarmup(server, 0);
+            return;
+        }
+        state = State.PREPARING;
+        trackedBots.values().forEach(GroundBot::pause);
+        phaseStartMs = System.currentTimeMillis();
+        preparationStart = System.nanoTime();
+        longestStep = 0;
+        guard.reset(preparationStart);
+        placement = new PlacementQueue(trackedBots.size(), currentTargetBots, config.preloadConcurrency,
+            config.preloadTimeoutSeconds * 1_000_000_000L, id -> requestSlot(server, id));
+        broadcastAll(server, "§e[StressBench] 正在准备假人，目标 " + currentTargetBots
+            + "，区块并发上限 " + config.preloadConcurrency + "，可用 /stresstest stop 取消。");
+    }
 
-        int spawned = sampleRound == 1 ? ensureBotCount(server, currentTargetBots) : 0;
+    private void advancePlacement(MinecraftServer server) {
+        long started = System.nanoTime();
+        boolean done;
+        try {
+            done = placement.tick(started);
+        } catch (Exception | LinkageError e) {
+            longestStep = Math.max(longestStep, System.nanoTime() - started);
+            StressBenchMod.LOGGER.warn("[StressBench] 准备假人失败", e);
+            finishAndReport(server, "准备假人失败，" + (e instanceof IllegalStateException ? e.getMessage() : "请检查服务器日志"));
+            return;
+        }
+        longestStep = Math.max(longestStep, System.nanoTime() - started);
+        if (!done) return;
+        if (captureLiveSnapshot(server).activeBots != currentTargetBots) {
+            finishAndReport(server, "准备阶段假人离线，停止加压");
+            return;
+        }
+        int added = placement.placed();
+        finishPlacement(true);
+        beginWarmup(server, added);
+    }
+
+    private void finishPlacement(boolean complete) {
+        if (placement == null) return;
+        double seconds = (System.nanoTime() - preparationStart) / 1e9;
+        var stats = new PlacementQueue.Stats(currentTargetBots, placement.placed(), seconds,
+            longestStep / 1e6, complete);
+        preparations.add(stats);
+        try { placement.close(); }
+        catch (RuntimeException e) { StressBenchMod.LOGGER.error("[StressBench] 释放临时区块票失败", e); }
+        placement = null;
+        StressBenchMod.LOGGER.info(String.format(Locale.ROOT,
+            "[StressBench] 准备%s，新增 %d，耗时 %.2f 秒，最长单次处理 %.2f ms",
+            complete ? "完成" : "中止", stats.added(), seconds, stats.longestStepMs()));
+    }
+
+    private void beginWarmup(MinecraftServer server, int spawned) {
+        state = State.WARMUP;
+        guard.reset(System.nanoTime());
         if (captureLiveSnapshot(server).activeBots != currentTargetBots) {
             finishAndReport(server, "假人数未达目标 " + currentTargetBots + "，请检查重名、掉线或落点失败");
             return;
@@ -804,7 +881,9 @@ public class StressBenchController {
         broadcastAll(server, String.format(Locale.ROOT,
             "§a[StressBench] §f第 %d 档 (%d 假人) 预热完成，开始 §b%d秒 §f正式采样...",
             currentTierIndex, initSnap.activeBots, cfgHoldSec));
-        window.reset(System.nanoTime());
+        long started = System.nanoTime();
+        guard.reset(started);
+        window.reset(started);
     }
 
     private void recordSecondSample(MinecraftServer server) {
@@ -906,6 +985,7 @@ public class StressBenchController {
     }
 
     private void finishAndReport(MinecraftServer server, String reason) {
+        finishPlacement(false);
         state = State.IDLE;
         if (alerts != null) {
             alerts.close();
@@ -926,7 +1006,7 @@ public class StressBenchController {
                 cfgStartBots, cfgStepBots, cfgMaxBots, cfgHoldSec, cfgWarmupSec,
                 viewDist, simDist,
                 reason,
-                currentRunMapStatus
+                currentRunMapStatus, preparations
             );
             TierMetrics.Verdict v = paths.verdict;
             broadcastAll(server, "§6================ StressBench 压测完成 ================");
@@ -946,46 +1026,66 @@ public class StressBenchController {
         }
     }
 
-    private int ensureBotCount(MinecraftServer server, int target) {
-        ServerLevel overworld = server.overworld();
-        int spawned = 0;
-        for (int i = 1; i <= target; i++) {
-            String name = BOT_PREFIX + i;
-            if (server.getPlayerList().getPlayerByName(name) != null) {
-                continue;
+    private PlacementQueue.Slot requestSlot(MinecraftServer server, int index) {
+        String name = BOT_PREFIX + index;
+        if (server.getPlayerList().getPlayerByName(name) != null)
+            throw new IllegalStateException(name + " 已被占用");
+        ServerLevel level = server.overworld();
+        var spawn = level.getSharedSpawnPos();
+        var route = mode.route(index, spawn.getX(), spawn.getZ());
+        var pos = new ChunkPos(route.x() >> 4, route.z() >> 4);
+        var source = level.getChunkSource();
+        // The ID is part of the ticket key: clustered bots may share a chunk.
+        source.addRegionTicket(PLACEMENT_TICKET, pos, TICKET_RADIUS, index);
+        return new PlacementQueue.Slot() {
+            @Override public boolean tryPlace() {
+                LevelChunk chunk = source.getChunkNow(pos.x, pos.z);
+                if (chunk == null) return false;
+                // Collision queries at the edge can also touch neighbouring chunks.
+                for (int x = pos.x - 1; x <= pos.x + 1; x++) {
+                    for (int z = pos.z - 1; z <= pos.z + 1; z++) {
+                        if (source.getChunkNow(x, z) == null) return false;
+                    }
+                }
+                if (server.getPlayerList().getPlayerByName(name) != null)
+                    throw new IllegalStateException(name + " 已被占用");
+                placeBot(server, level, route, name, GroundBot.landing(level, route, chunk));
+                return true;
             }
-            EntityPlayerMPFake created = null;
-            try {
-                var spawn = overworld.getSharedSpawnPos();
-                var route = mode.route(i, spawn.getX(), spawn.getZ());
-                BlockPos pos = GroundBot.landing(overworld, route);
-                double x = pos.getX() + .5, y = pos.getY(), z = pos.getZ() + .5;
-                float yaw = route.yaw();
-                GameProfile profile = new GameProfile(UUIDUtil.createOfflinePlayerUUID(name), name);
-                EntityPlayerMPFake bot = EntityPlayerMPFake.respawnFake(
-                    server, overworld, profile, ClientInformation.createDefault()
-                );
-                created = bot;
-                bot.fixStartingPosition = () -> bot.moveTo(x, y, z, yaw, 0.0f);
-                server.getPlayerList().placeNewPlayer(
-                    new FakeClientConnection(PacketFlow.SERVERBOUND),
-                    bot,
-                    new CommonListenerCookie(profile, 0, bot.clientInformation(), false)
-                );
-                // Only the initial placement resets a saved fake's position. Movement uses BedSheet inputs.
-                bot.teleportTo(overworld, x, y, z, yaw, 0.0f);
-                bot.setHealth(20.0f);
-                bot.gameMode.changeGameModeForPlayer(GameType.SURVIVAL);
-                trackedBots.put(name, new GroundBot(bot, route));
-                alerts.track(name);
-                spawned++;
-            } catch (Exception | LinkageError e) {
-                StressBenchMod.LOGGER.warn("[StressBench] 生成假人 {} 失败", name, e);
-                if (created != null) removeOwnedBot(server, name, created);
-                break;
+
+            @Override public void close() {
+                source.removeRegionTicket(PLACEMENT_TICKET, pos, TICKET_RADIUS, index);
             }
+        };
+    }
+
+    private void placeBot(MinecraftServer server, ServerLevel overworld, Scenario.Route route,
+                          String name, BlockPos pos) {
+        EntityPlayerMPFake created = null;
+        try {
+            double x = pos.getX() + .5, y = pos.getY(), z = pos.getZ() + .5;
+            float yaw = route.yaw();
+            GameProfile profile = new GameProfile(UUIDUtil.createOfflinePlayerUUID(name), name);
+            EntityPlayerMPFake bot = EntityPlayerMPFake.respawnFake(
+                server, overworld, profile, ClientInformation.createDefault()
+            );
+            created = bot;
+            bot.fixStartingPosition = () -> bot.moveTo(x, y, z, yaw, 0.0f);
+            server.getPlayerList().placeNewPlayer(
+                new FakeClientConnection(PacketFlow.SERVERBOUND),
+                bot,
+                new CommonListenerCookie(profile, 0, bot.clientInformation(), false)
+            );
+            // Only the initial placement resets a saved fake's position. Movement uses BedSheet inputs.
+            bot.teleportTo(overworld, x, y, z, yaw, 0.0f);
+            bot.setHealth(20.0f);
+            bot.gameMode.changeGameModeForPlayer(GameType.SURVIVAL);
+            trackedBots.put(name, new GroundBot(bot, route));
+            alerts.track(name);
+        } catch (RuntimeException | LinkageError e) {
+            if (created != null) removeOwnedBot(server, name, created);
+            throw e;
         }
-        return spawned;
     }
 
     private boolean removeOwnedBot(MinecraftServer server, String name, EntityPlayerMPFake fake) {
@@ -1027,7 +1127,10 @@ public class StressBenchController {
         long elapsedSec = (nowWallMs - phaseStartMs) / 1000L;
         LiveSnapshot snap = captureLiveSnapshot(server);
         String bar;
-        if (state == State.WAITING_CONFIRM) {
+        if (state == State.PREPARING) {
+            bar = "§e准备假人 " + snap.activeBots + "/" + currentTargetBots + " | 等待区块 "
+                + placement.pending() + " | 已用 " + elapsedSec + "s";
+        } else if (state == State.WAITING_CONFIRM) {
             String timeoutSuffix = "";
             if (config.customConfirmTimeoutSeconds > 0) {
                 long remain = Math.max(0L, config.customConfirmTimeoutSeconds - elapsedSec);

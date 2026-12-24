@@ -19,6 +19,9 @@ public class StressBenchConfig {
     public String defaultMode = "explore";
     public int samplesPerTier = 1;
 
+    public int preloadConcurrency = 2;
+    public int preloadTimeoutSeconds = 90;
+
     // 评级阈值
     public double optimalMaxMsptP95 = 32.0;
     public double optimalMinTps = 19.5;
@@ -83,6 +86,8 @@ public class StressBenchConfig {
                 case "default_max_bots" -> defaultMaxBots = Integer.parseInt(val);
                 case "default_hold_seconds" -> defaultHoldSeconds = Integer.parseInt(val);
                 case "default_warmup_seconds" -> defaultWarmupSeconds = Integer.parseInt(val);
+                case "preload_concurrency" -> preloadConcurrency = Integer.parseInt(val);
+                case "preload_timeout_seconds" -> preloadTimeoutSeconds = Integer.parseInt(val);
                 case "samples_per_tier" -> samplesPerTier = Integer.parseInt(val);
                 case "default_mode" -> defaultMode = val.toLowerCase(Locale.ROOT);
                 case "optimal_max_mspt_p95" -> optimalMaxMsptP95 = Double.parseDouble(val);
@@ -114,6 +119,8 @@ public class StressBenchConfig {
         }
         defaultHoldSeconds = clampInt(defaultHoldSeconds, 5, 600);
         defaultWarmupSeconds = clampInt(defaultWarmupSeconds, 3, 120);
+        preloadConcurrency = clampInt(preloadConcurrency, 1, 4);
+        preloadTimeoutSeconds = clampInt(preloadTimeoutSeconds, 15, 300);
         samplesPerTier = clampInt(samplesPerTier, 1, 5);
         if (!List.of("idle", "explore", "cluster", "mixed").contains(defaultMode)) {
             defaultMode = "explore";
@@ -170,6 +177,10 @@ public class StressBenchConfig {
             "default_warmup_seconds = 15  # 每档假人生成后的预热稳定秒数 (3~120)",
             "default_mode = \"explore\"     # 默认模式: explore 分散步行 / idle 分散驻留 / cluster 聚集驻留 / mixed 混合",
             "samples_per_tier = 1         # 每档连续采样 1~5 轮，每轮重新预热。过载时优先保护服务器",
+            "",
+            "[placement]",
+            "preload_concurrency = 2      # 同时等待的起始区块数量 (1~4)，每 Tick 最多加入一个假人",
+            "preload_timeout_seconds = 90 # 单个起始区块的等待上限 (15~300 秒)，超时停止并清理",
             "",
             "[thresholds]",
             "# 每轮的假人负载评级阈值，档位取最差一轮",

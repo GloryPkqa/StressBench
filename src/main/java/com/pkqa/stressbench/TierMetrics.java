@@ -164,7 +164,7 @@ public class TierMetrics {
         }
 
         this.severeOverload = this.msptAvg > 55.0 || this.tpsAvg < 16.0 || this.heapPeakPct > 92.0;
-        this.emergencyOverload = this.msptAvg > 85.0 || this.tpsAvg < 10.0 || this.heapPeakPct > 95.0;
+        this.emergencyOverload = LoadGuard.emergency(this.tpsAvg, this.msptAvg, this.heapPeakPct);
     }
 
     private static double percentile(double[] sorted, double p) {
@@ -248,6 +248,14 @@ public class TierMetrics {
         String stopReason,
         String mapStatus
     ) throws IOException {
+        return writeReports(serverDir, cfg, isCustomLadder, tiers, modeDesc, startBots, stepBots, maxBots,
+            holdSec, warmupSec, viewDistance, simDistance, stopReason, mapStatus, List.of());
+    }
+
+    static ReportPaths writeReports(Path serverDir, StressBenchConfig cfg, boolean isCustomLadder,
+        List<TierMetrics> tiers, String modeDesc, int startBots, int stepBots, int maxBots, int holdSec,
+        int warmupSec, int viewDistance, int simDistance, String stopReason, String mapStatus,
+        List<PlacementQueue.Stats> preparations) throws IOException {
         Path reportDir = serverDir.resolve("reports");
         Files.createDirectories(reportDir);
 
@@ -370,6 +378,16 @@ public class TierMetrics {
             }
             w.write("\n位移指本轮起止点的水平直线距离，至少 1 格算达标。按本次假人分别统计预热（含放置）和正式采样期的 BetterGuard 飞行 WARN 与 NeoEssentials 进入 AFK 日志。累计 AFK 按本次阶梯内的假人名去重，不代表当前挂机人数。"
                 + "NA 表示未安装或未接入，0 表示未观察到匹配日志。日志过滤与版本差异可能影响计数。\n");
+            if (!preparations.isEmpty()) {
+                w.write("\n## 四、假人准备阶段\n\n");
+                w.write("等待区块和放置假人的总时间单列，不计入预热或采样。最长单次处理仅指本模组在一个 Tick 中检查区块和加入假人所用的时间，不含后台生成和其他模组的独立工作。\n\n");
+                w.write("| 目标人数 | 本档新增 | 准备秒数 | 最长单次处理 (ms) | 结果 |\n");
+                w.write("| ---: | ---: | ---: | ---: | --- |\n");
+                for (var p : preparations) {
+                    w.write(String.format(Locale.ROOT, "| %d | %d | %.2f | %.2f | %s |\n",
+                        p.target(), p.added(), p.seconds(), p.longestStepMs(), p.complete() ? "完成" : "中断"));
+                }
+            }
             w.write("\n- 完整原始数据（可直接用 Excel 打开绘图）：`" + csvPath.getFileName() + "`\n");
         }
 

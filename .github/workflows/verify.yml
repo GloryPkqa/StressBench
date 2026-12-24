@@ -1,0 +1,49 @@
+name: Verify StressBench
+"on":
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "gradle/**"
+      - "gradle*"
+      - "*.gradle"
+      - ".github/workflows/verify.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Compile and run tests
+        run: ./gradlew --no-daemon --max-workers 2 build
+      - name: Check release metadata and server dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^mod_version=//p' gradle.properties)
+          minecraft=$(sed -n 's/^minecraft_version=//p' gradle.properties)
+          jar="build/libs/stressbench-$version-neoforge-$minecraft.jar"
+          test -s "$jar"
+          unzip -p "$jar" META-INF/neoforge.mods.toml > "$RUNNER_TEMP/stressbench.toml"
+          grep -Fx "version=\"$version\"" "$RUNNER_TEMP/stressbench.toml"
+          grep -Fx 'modId="bedsheet"' "$RUNNER_TEMP/stressbench.toml"
+          jar tf "$jar" > "$RUNNER_TEMP/stressbench-files.txt"
+          grep -Fx 'com/pkqa/stressbench/PlacementQueue.class' "$RUNNER_TEMP/stressbench-files.txt"
+          if grep -Eq '^(carpet|net/minecraft|org/junit)/' "$RUNNER_TEMP/stressbench-files.txt"; then
+            echo 'Unexpected bundled dependencies'
+            exit 1
+          fi
+          sha256sum "$jar"

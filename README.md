@@ -1,4 +1,4 @@
-# StressBench 1.1.0
+# StressBench 1.1.1
 
 适用于 **NeoForge 1.21.1** 的纯服务端阶梯压测 Mod，客户端无需安装。指定起始假人数、增量和上限，StressBench 会在每档预热、采样，再把逐轮 CSV 和 Markdown 报告写入服务端的 `reports/`。
 
@@ -6,7 +6,7 @@
 
 ## 先跑一次小测试
 
-请在独立测试服使用。停服后将本版 JAR 和 BedSheet 放在 `mods/`，同一模组只留一个版本。1.0.3 的配置可以沿用，缺少新字段时每档采样一轮。使用专用世界，避免压测产生的区块和假人存档留在正式世界里。
+请在独立测试服使用。停服后将本版 JAR 和 BedSheet 放在 `mods/`，同一模组只留一个版本。1.0.3 和 1.1.0 的配置可以沿用，缺少新字段时每档采样一轮。使用专用世界，避免压测产生的区块和假人存档留在正式世界里。
 
 ```text
 /stresstest mode mixed
@@ -14,6 +14,18 @@
 ```
 
 这会依次测试 4、8、12 个假人，每轮预热 15 秒，正式采样 45 秒。无参数的 `/stresstest start` 使用配置里的 `default_mode`，自定义阶梯保留手动选择的模式。
+
+1.1.1 增加了单独的假人准备阶段。输入 `start` 后，服务端逐步请求起始区块，区块就绪后每个 Tick 最多加入一个假人。等待期间可以用 `/stresstest status` 看进度，或用 `/stresstest stop` 取消。人数到齐后才开始预热，初始位置越分散，准备通常越久。首次登录仍可能有短时尖峰。
+
+可以在 `config/stressbench.toml` 中添加以下设置。旧配置缺少此段时使用相同的默认值。
+
+```toml
+[placement]
+preload_concurrency = 2
+preload_timeout_seconds = 90
+```
+
+`preload_concurrency` 限制同时等待的放置请求数，可填 1 到 4。初始区块生成压力较大时先试 1。`preload_timeout_seconds` 是单个请求的超时秒数，可填 15 到 300。超时会结束本次测试，释放临时区块票并清理已加入的压测假人。
 
 | 模式 | 假人活动 | 对比时关注 |
 | --- | --- | --- |
@@ -48,7 +60,7 @@
 sh ./gradlew clean build
 ```
 
-构建会运行自动测试。将 `build/libs/stressbench-1.1.0-neoforge-1.21.1.jar` 和 [BedSheet 0.2.1](https://modrinth.com/mod/bedsheet/version/HbBAModY) 分别放入测试服的 `mods/`。BedSheet 由构建工具解析，不会被打进 StressBench。版本配置在 `gradle.properties`，详见 [构建与复测](HANDOFF.md)。
+构建会运行自动测试。将 `build/libs/stressbench-1.1.1-neoforge-1.21.1.jar` 和 [BedSheet 0.2.1](https://modrinth.com/mod/bedsheet/version/HbBAModY) 分别放入测试服的 `mods/`。BedSheet 由构建工具解析，不会被打进 StressBench。版本配置在 `gradle.properties`，详见 [构建与复测](HANDOFF.md)。
 
 ## 如何读报告
 
@@ -56,9 +68,11 @@ sh ./gradlew clean build
 - 按每档最差一轮评级，列出 TPS 和 MSPT P95 范围。中断、缺轮、人数不足和全体步行者净位移均小于 1 格的档位不计入达标结果。波动、短测、重复不足和外部干扰会分别标出。报告里的最高达标档位只描述已测范围。
 - Tick 内耗时从 Pre 计到 Post。间隔从上一 Tick 的 Post 计到下一 Tick 的 Pre，包括等待和其他工作。每轮首个 Tick 没有对应间隔。加载区块净增是两个快照的差值，不能当成新生成区块总数。
 - 飞行告警只统计 BetterGuard 的飞行 WARN，AFK 统计 NeoEssentials 报告进入挂机的去重人数。预热和正式采样分开统计。累计 AFK 是本次阶梯曾进入过挂机的去重人数，不能当作当前挂机人数。`NA` 表示未接入，`0` 表示没观察到匹配消息。不会修改反作弊或挂机策略。
-- 默认阶梯遇到连续过载或紧急阈值会停止加压。自定义阶梯默认在过载后暂停步行输入，等待确认是否进入下一档。末档直接出表。过载优先于重复采样。
+- Markdown 单列了每档准备时间和最长单次处理时间。前者包含等待，后者只统计本模组每次处理准备队列的耗时。查看流畅度时也要看最长 Tick 和最低 5 秒 TPS，平均数与 P95 可能掩盖偶发卡顿。
+- 准备、预热和采样分别按连续的 5 秒窗口检查负载。窗口内 TPS 低于 10 或平均 MSPT 超过 85 毫秒时，两种阶梯都会紧急停止，不等待确认。提前截断的记录不计入达标档位。常规过载仍按配置处理。
+- 默认阶梯遇到连续过载会停止加压。自定义阶梯默认在过载后暂停步行输入，等待确认是否进入下一档。末档直接出表。过载优先于重复采样。
 
-示例见 [1.1.0 实测与验证记录](docs/verification-1.1.0.md)。旧版 1.0.3 的移动方式和计时口径不同，跨版本不宜直接比较。
+参见 [1.1.1 验证记录](docs/verification-1.1.1.md) 和 [1.1.0 兼容性实测](docs/verification-1.1.0.md)。旧版 1.0.3 的移动方式和计时口径不同，跨版本不宜直接比较。
 
 ## 常用指令（需 OP 权限等级 2，后台控制台省略 `/`）
 
