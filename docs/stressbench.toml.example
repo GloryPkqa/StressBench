@@ -1,4 +1,4 @@
-# StressBench 1.2.0 压测服务端配置文件 (config/stressbench.toml)
+# StressBench 1.2.1 压测服务端配置文件 (config/stressbench.toml)
 # 修改后无需重启，执行 /stresstest reload（或直接发起新测试）会完整校验后再生效
 # 配置出错时会明确指出行号、键和建议拼法，保留上次有效配置并阻止按有问题的配置启动
 
@@ -33,7 +33,7 @@ acceptable_min_tps = 18.0      # 可用档: TPS 下限
 default_auto_stop_consecutive_overloads = 2  # 默认阶梯连续几档过载后自动停止并出表 (1~10)
 
 # 自定义阶梯 (/stresstest start <起始> <步进> <上限> <采样秒数> [预热秒数]) 过载时：
-# true  = 暂停加压并停止步行输入，等待确认（期间 5 秒紧急熔断持续生效）
+# true  = 暂停加压并停止步行输入，等待确认（期间跨阶段 5 秒紧急熔断持续生效）
 # false = 与默认阶梯一样直接按熔断规则自动停止并出表
 custom_pause_on_overload = true
-custom_confirm_timeout_seconds = 90  # 等待确认超时秒数，超时自动停止并清理 (0=不自动超时，但 5 秒紧急熔断仍生效)
+custom_confirm_timeout_seconds = 90  # 等待确认超时秒数，超时自动停止并清理 (0=不自动超时，但跨阶段 5 秒紧急熔断仍生效)

@@ -32,7 +32,8 @@ final class TickWindow {
         while (!recentEnds.isEmpty() && recentEnds.peekFirst() <= cutoff) recentEnds.removeFirst();
         if (cutoff >= start) {
             // The trailing window ends at this Post, excluding its left boundary.
-            double tps = Math.min(20.0, (recentEnds.size() + 1) / 5.0);
+            // Preserve true observed TPS without silently capping at 20.0 (e.g. for /tick rate 40 experiments).
+            double tps = (recentEnds.size() + 1) / 5.0;
             minimumTps = Double.isNaN(minimumTps) ? tps : Math.min(minimumTps, tps);
         }
         recentEnds.addLast(post);

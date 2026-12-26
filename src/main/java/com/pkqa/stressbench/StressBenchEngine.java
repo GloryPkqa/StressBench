@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 /**
- * Pure-Java StressBench 1.2.0 execution engine.
+ * Pure-Java StressBench 1.2.1 execution engine.
  * Handles strict config validation, unified ladder/slot checks, multi-admin confirmation tokens,
  * emergency protection during overload pause, permission-isolated telemetry, presets/preview,
  * true 5s live tick tracking, async report generation, history/comparison, and server-side i18n.
@@ -221,6 +221,8 @@ final class StressBenchEngine {
     private double runTickRateStart = 20.0;
     private double runTickRateMin = 20.0;
     private double runTickRateMax = 20.0;
+    private double roundTickRateMin = 20.0;
+    private double roundTickRateMax = 20.0;
 
     private int currentTierIndex = 0;
     private int currentTargetBots = 0;
@@ -234,9 +236,13 @@ final class StressBenchEngine {
     private final Set<UUID> subscribedAdmins = new HashSet<>();
     private final Set<UUID> mutedAdmins = new HashSet<>();
 
+    private static final long STATUS_WORLD_CACHE_NANOS = 5_000_000_000L;
+
     // Live tick tracker (true 5s monotonic trailing window)
     private long tickStartNano = 0L;
     private final LiveTickTracker liveTicks = new LiveTickTracker();
+    private ServerAccess.LiveSnapshot cachedWorldSnapshot = null;
+    private long cachedWorldSnapshotNano = Long.MIN_VALUE;
 
     // Per-round sampling state
     private final LoadGuard guard = new LoadGuard();
@@ -278,6 +284,10 @@ final class StressBenchEngine {
 
     void setSyncIoForTesting(boolean sync) {
         this.syncIoMode = sync;
+    }
+
+    AlertMonitor activeAlertMonitorForTesting() {
+        return this.alerts;
     }
 
     private synchronized void ensureCpuSamplerStarted() {
@@ -609,7 +619,7 @@ final class StressBenchEngine {
             : StressBenchI18n.t(lang, "mode.source.config");
 
         if (caller.isConsole()) {
-            caller.sendSuccessText(en ? "=== StressBench 1.2.0 Console Menu ===" : "=== StressBench 1.2.0 控制台菜单 ===");
+            caller.sendSuccessText(en ? "=== StressBench 1.2.1 Console Menu ===" : "=== StressBench 1.2.1 控制台菜单 ===");
             caller.sendSuccessText(String.format(Locale.ROOT,
                 en ? "Scenario: %s (%s) | State: %s | TPS(%.1fs): %s | MSPT: %s"
                    : "场景: %s (%s) | 状态: %s | TPS(近%.1fs): %s | MSPT: %s",
@@ -646,7 +656,7 @@ final class StressBenchEngine {
         StressBenchI18n.Lang otherLang = en ? StressBenchI18n.Lang.ZH_CN : StressBenchI18n.Lang.EN_US;
         boolean monOn = caller.uuid() != null && subscribedAdmins.contains(caller.uuid()) && !mutedAdmins.contains(caller.uuid());
         caller.sendSuccess(ServerAccess.ChatLine.builder()
-            .text("§6§l[StressBench 1.2.0] ")
+            .text("§6§l[StressBench 1.2.1] ")
             .runBtn(en ? "[中文]" : "[EN]", ServerAccess.TextColor.AQUA, false,
                 "/stresstest lang " + otherLang.code, en ? "Switch to Simplified Chinese" : "切换到英文")
             .text(" ")
@@ -873,8 +883,8 @@ final class StressBenchEngine {
         StressBenchI18n.Lang lang = getLanguage();
         boolean en = lang.isEnglish();
 
-        ServerAccess.LiveSnapshot snap = captureLiveSnapshot(server);
-        int otherOnline = snap.realPlayers() + snap.externalFakes();
+        ServerAccess.PopulationSnapshot pop = server.capturePopulation();
+        int otherOnline = pop.otherOnline();
         int maxPlayers = server.maxPlayers();
         int remainingSlots = Math.max(0, maxPlayers - otherOnline);
         long now = server.currentTimeMillis();
@@ -930,7 +940,7 @@ final class StressBenchEngine {
         caller.sendSuccessText(StressBenchI18n.t(lang, "plan.preview.duration",
             StressBenchI18n.formatDuration(lang, plan.baseDurationSeconds())));
         caller.sendSuccessText(StressBenchI18n.t(lang, "plan.preview.slots",
-            otherOnline, snap.realPlayers(), snap.externalFakes(), maxPlayers, remainingSlots, plan.maxBots(), slotStatus));
+            otherOnline, pop.realPlayers(), pop.externalFakes(), maxPlayers, remainingSlots, plan.maxBots(), slotStatus));
         caller.sendSuccessText(StressBenchI18n.t(lang, "plan.preview.map", mapRisk));
         caller.sendSuccessText(StressBenchI18n.t(lang, "plan.preview.save_impact"));
         caller.sendSuccessText(StressBenchI18n.t(lang, "plan.preview.overload", overloadDesc));
@@ -1448,6 +1458,7 @@ final class StressBenchEngine {
         this.currentTierIndex = 1;
         this.sampleRound = 1;
         this.currentTargetBots = plan.startBots();
+        this.guard.reset(server.nanoTime());
 
         String ladderLabel = plan.isCustomLadder()
             ? (plan.ladderKind().startsWith("preset:") ? plan.ladderKind() : (en ? "Custom Ladder" : "自定义阶梯"))
@@ -1491,13 +1502,24 @@ final class StressBenchEngine {
         StressBenchI18n.Lang lang = getLanguage();
         boolean en = lang.isEnglish();
 
-        ServerAccess.LiveSnapshot snap = captureLiveSnapshot(server);
+        ServerAccess.PopulationSnapshot pop = server.capturePopulation();
+        ServerAccess.MemorySnapshot mem = server.captureMemory();
+        long nowNano = server.nanoTime();
+        boolean usedCachedWorld = cachedWorldSnapshot != null
+            && cachedWorldSnapshotNano != Long.MIN_VALUE
+            && nowNano >= cachedWorldSnapshotNano
+            && (nowNano - cachedWorldSnapshotNano) <= STATUS_WORLD_CACHE_NANOS;
+        ServerAccess.LiveSnapshot worldSnap = usedCachedWorld ? cachedWorldSnapshot : captureLiveSnapshot(server);
+        double cacheAgeSec = usedCachedWorld ? ((nowNano - cachedWorldSnapshotNano) / 1e9) : 0.0;
+        String freshnessTag = usedCachedWorld
+            ? String.format(Locale.ROOT, en ? " §7(cached %.1fs ago)" : " §7(快照 %.1fs 前)", cacheAgeSec)
+            : (en ? " §7(live)" : " §7(实时)");
         float rate = server.targetTickRate();
-        LiveTickTracker.Snapshot perf = liveTicks.snapshot(server.nanoTime(), rate);
+        LiveTickTracker.Snapshot perf = liveTicks.snapshot(nowNano, rate);
         String tpsStr = Double.isFinite(perf.tps()) ? String.format(Locale.ROOT, "%.2f", perf.tps()) : "NA";
         String msptStr = Double.isFinite(perf.avgMspt()) ? String.format(Locale.ROOT, "%.2fms", perf.avgMspt()) : "NA";
         String rateNote = Math.abs(rate - 20.0f) > 0.05f ? (en ? " [non-default]" : " [非默认20]") : "";
-        String extNote = snap.externalFakes() > 0 ? (en ? (" + " + snap.externalFakes() + " ext fakes") : (" + " + snap.externalFakes() + "其他假人")) : "";
+        String extNote = pop.externalFakes() > 0 ? (en ? (" + " + pop.externalFakes() + " ext fakes") : (" + " + pop.externalFakes() + "其他假人")) : "";
 
         if (state == State.IDLE) {
             if (pendingStart != null) {
@@ -1517,9 +1539,9 @@ final class StressBenchEngine {
                 caller.sendSuccessText(StressBenchI18n.t(lang, "status.idle", getMode().displayName(lang), modeSrc, label));
             }
         } else if (state == State.PREPARING) {
-            double prepElapsed = (server.nanoTime() - preparationStart) / 1e9;
+            double prepElapsed = (nowNano - preparationStart) / 1e9;
             caller.sendSuccessText(StressBenchI18n.t(lang, "status.preparing",
-                snap.activeBots(), currentTargetBots, currentTierIndex, activePlan.totalTiers(),
+                pop.activeBots(), currentTargetBots, currentTierIndex, activePlan.totalTiers(),
                 sampleRound, activePlan.samplesPerTier(), placement != null ? placement.pending() : 0, prepElapsed));
             long etaSec = estimateRemainingBaseSeconds(server);
             caller.sendSuccessText(StressBenchI18n.t(lang, "status.eta",
@@ -1532,7 +1554,7 @@ final class StressBenchEngine {
                       : ("已等 " + elapsedSec + "s，剩余 " + Math.max(0L, timeout - elapsedSec) + "s 后自动停"))
                 : (en ? (elapsedSec + "s elapsed, no auto-timeout") : ("已等 " + elapsedSec + "s，不自动超时"));
             caller.sendSuccessText(StressBenchI18n.t(lang, "status.waiting",
-                currentTierIndex, activePlan.totalTiers(), snap.activeBots(), activePauseToken, timeoutInfo));
+                currentTierIndex, activePlan.totalTiers(), pop.activeBots(), activePauseToken, timeoutInfo));
             long etaSec = estimateRemainingBaseSeconds(server);
             caller.sendSuccessText(StressBenchI18n.t(lang, "status.eta",
                 StressBenchI18n.formatDuration(lang, etaSec), cumulativePrepSec, cumulativePauseSec + elapsedSec));
@@ -1541,21 +1563,23 @@ final class StressBenchEngine {
             int totalPhaseSec = (state == State.WARMUP) ? activePlan.warmupSec() : activePlan.holdSec();
             caller.sendSuccessText(StressBenchI18n.t(lang, "status.running",
                 currentTierIndex, activePlan.totalTiers(), sampleRound, activePlan.samplesPerTier(),
-                currentTargetBots, snap.activeBots(), state.label(lang), elapsedSec, totalPhaseSec, activePlan.scenario().key));
+                currentTargetBots, pop.activeBots(), state.label(lang), elapsedSec, totalPhaseSec, activePlan.scenario().key));
             long etaSec = estimateRemainingBaseSeconds(server);
             caller.sendSuccessText(StressBenchI18n.t(lang, "status.eta",
                 StressBenchI18n.formatDuration(lang, etaSec), cumulativePrepSec, cumulativePauseSec));
         }
 
+        ensureCpuSamplerStarted();
         caller.sendSuccessText(StressBenchI18n.t(lang, "status.perf",
             perf.windowSeconds(), tpsStr, perf.windowSeconds(), msptStr, rate, rateNote,
-            snap.activeBots(), snap.realPlayers(), extNote));
+            pop.activeBots(), pop.realPlayers(), extNote));
         caller.sendSuccessText(StressBenchI18n.t(lang, "status.world",
-            snap.chunksTotal(), snap.chunksOverworld(), snap.chunksOther(),
-            snap.entitiesTotal(), snap.monsters(), snap.mobs(), snap.items()));
+            worldSnap.chunksTotal(), worldSnap.chunksOverworld(), worldSnap.chunksOther(),
+            worldSnap.entitiesTotal(), worldSnap.monsters(), worldSnap.mobs(), worldSnap.items()) + freshnessTag);
         caller.sendSuccessText(StressBenchI18n.t(lang, "status.mem",
-            snap.heapUsedMB(), snap.heapMaxMB(), (snap.heapUsedMB() * 100.0 / Math.max(1L, snap.heapMaxMB())),
-            snap.procCpuPct(), snap.sysCpuPct()));
+            mem.heapUsedMB(), mem.heapMaxMB(), (mem.heapUsedMB() * 100.0 / Math.max(1L, mem.heapMaxMB())),
+            usedCachedWorld ? cachedProcCpuPct : worldSnap.procCpuPct(),
+            usedCachedWorld ? cachedSysCpuPct : worldSnap.sysCpuPct()));
         return 1;
     }
 
@@ -1638,8 +1662,9 @@ final class StressBenchEngine {
         if (state == State.WAITING_CONFIRM) {
             if (emergency) {
                 cumulativePauseSec += Math.max(0.0, phaseElapsedMs / 1000.0);
+                TierMetrics.EmergencySnapshot snap = captureEmergencySnapshot(server, State.WAITING_CONFIRM, true, null);
                 finishAndReport(server, StopKind.EMERGENCY_GUARD, State.WAITING_CONFIRM,
-                    StressBenchI18n.t(lang, "stop.emergency", State.WAITING_CONFIRM.label(lang)));
+                    StressBenchI18n.t(lang, "stop.emergency", State.WAITING_CONFIRM.label(lang)), snap);
                 return;
             }
             if (runCfg.customConfirmTimeoutSeconds > 0
@@ -1652,8 +1677,10 @@ final class StressBenchEngine {
         }
 
         if (state != State.HOLD && emergency) {
-            finishAndReport(server, StopKind.EMERGENCY_GUARD, state,
-                StressBenchI18n.t(lang, "stop.emergency", state.label(lang)));
+            State triggerStage = state;
+            TierMetrics.EmergencySnapshot snap = captureEmergencySnapshot(server, triggerStage, true, null);
+            finishAndReport(server, StopKind.EMERGENCY_GUARD, triggerStage,
+                StressBenchI18n.t(lang, "stop.emergency", triggerStage.label(lang)), snap);
             return;
         }
         if (state == State.PREPARING) {
@@ -1668,7 +1695,14 @@ final class StressBenchEngine {
         }
 
         if (state == State.HOLD) {
+            if (rate < roundTickRateMin) roundTickRateMin = rate;
+            if (rate > roundTickRateMax) roundTickRateMax = rate;
             window.record(tickStartNano, nowNano);
+            // Lightweight per-tick population tracking eliminates short-lived interference blind spots
+            ServerAccess.PopulationSnapshot pop = server.capturePopulation();
+            minimumBots = Math.min(minimumBots, pop.activeBots());
+            externalPeak = Math.max(externalPeak, pop.externalFakes());
+            realPeak = Math.max(realPeak, pop.realPlayers());
             if (nowWallMs - lastSampleWallMs >= 1000L) {
                 lastSampleWallMs = nowWallMs;
                 recordSecondSample(server);
@@ -1679,8 +1713,9 @@ final class StressBenchEngine {
                 completedTiers.add(metrics);
                 broadcastTierSummary(server, metrics, !complete);
                 if (emergency || metrics.emergencyOverload) {
+                    TierMetrics.EmergencySnapshot snap = captureEmergencySnapshot(server, State.HOLD, emergency, metrics);
                     finishAndReport(server, StopKind.EMERGENCY_GUARD, State.HOLD,
-                        StressBenchI18n.t(lang, "stop.emergency", State.HOLD.label(lang)));
+                        StressBenchI18n.t(lang, "stop.emergency", State.HOLD.label(lang)), snap);
                     return;
                 }
                 if (metrics.trial.minimumBots() != currentTargetBots) {
@@ -1744,14 +1779,13 @@ final class StressBenchEngine {
         activePauseToken = "w" + (++tokenSeq);
         server.pauseBots();
         phaseStartMs = server.currentTimeMillis();
-        // Issue 2 FIX: Start an independent 5-second emergency LoadGuard window for the pause phase!
-        guard.reset(server.nanoTime());
+        // Keep continuous rolling 5s emergency guard active without resetting across phase transitions
 
         StressBenchConfig runCfg = activePlan.configSnapshot();
         StressBenchI18n.Lang lang = getLanguage();
         boolean en = lang.isEnglish();
         int nextBots = Math.min(activePlan.maxBots(), currentTargetBots + activePlan.stepBots());
-        int retainedBots = captureLiveSnapshot(server).activeBots();
+        int retainedBots = server.capturePopulation().activeBots();
 
         sendToAdmins(server, activeInitiatorUuid, ServerAccess.ChatLine.text(StressBenchI18n.t(lang, "pause.header", activePauseToken)));
         sendToAdmins(server, activeInitiatorUuid, ServerAccess.ChatLine.text(StressBenchI18n.t(lang, "pause.metrics",
@@ -1784,7 +1818,7 @@ final class StressBenchEngine {
 
     private void beginRound(ServerAccess server) {
         lastActionBarWallMs = 0L;
-        alerts.begin(server.trackedBotNames());
+        alerts.begin(server.trackedBotRoles());
         if (sampleRound > 1) {
             beginWarmup(server, 0);
             return;
@@ -1794,14 +1828,14 @@ final class StressBenchEngine {
         phaseStartMs = server.currentTimeMillis();
         preparationStart = server.nanoTime();
         longestStep = 0;
-        guard.reset(preparationStart);
         StressBenchConfig runCfg = activePlan.configSnapshot();
         placement = new PlacementQueue(
             server.trackedBotCount(),
             currentTargetBots,
             runCfg.preloadConcurrency,
             runCfg.preloadTimeoutSeconds * 1_000_000_000L,
-            id -> server.requestBotSlot(id, activePlan.scenario(), name -> alerts.track(name),
+            id -> server.requestBotSlot(id, activePlan.scenario(),
+                (name, role) -> alerts.track(name, role),
                 () -> onFirstChunkTicketRequested(server))
         );
         StressBenchI18n.Lang lang = getLanguage();
@@ -1834,7 +1868,7 @@ final class StressBenchEngine {
         }
         longestStep = Math.max(longestStep, server.nanoTime() - started);
         if (!done) return;
-        if (captureLiveSnapshot(server).activeBots() != currentTargetBots) {
+        if (server.capturePopulation().activeBots() != currentTargetBots) {
             finishAndReport(server, StopKind.POPULATION_SHORTFALL, State.PREPARING,
                 StressBenchI18n.t(getLanguage(), "stop.prep_offline"));
             return;
@@ -1869,10 +1903,10 @@ final class StressBenchEngine {
 
     private void beginWarmup(ServerAccess server, int spawned) {
         state = State.WARMUP;
-        guard.reset(server.nanoTime());
-        if (captureLiveSnapshot(server).activeBots() != currentTargetBots) {
+        int onlineBots = server.capturePopulation().activeBots();
+        if (onlineBots != currentTargetBots) {
             finishAndReport(server, StopKind.POPULATION_SHORTFALL, State.WARMUP,
-                StressBenchI18n.t(getLanguage(), "stop.population_shortfall", currentTargetBots, captureLiveSnapshot(server).activeBots()));
+                StressBenchI18n.t(getLanguage(), "stop.population_shortfall", currentTargetBots, onlineBots));
             return;
         }
         phaseStartMs = server.currentTimeMillis();
@@ -1915,7 +1949,9 @@ final class StressBenchEngine {
                 : "§a[StressBench] §f第 %d/%d 档 (%d 假人) 预热完成，开始 §b%d秒 §f正式采样...",
             currentTierIndex, activePlan.totalTiers(), initSnap.activeBots(), activePlan.holdSec())));
         long started = server.nanoTime();
-        guard.reset(started);
+        float holdRate = server.targetTickRate();
+        roundTickRateMin = holdRate;
+        roundTickRateMax = holdRate;
         window.reset(started);
     }
 
@@ -1954,10 +1990,13 @@ final class StressBenchEngine {
         externalPeak = Math.max(externalPeak, endSnap.externalFakes());
         realPeak = Math.max(realPeak, endSnap.realPlayers());
         var counts = alerts.end();
+        int seen = alerts.afkSeen();
+        var everKind = alerts.everAfkKind();
         ServerAccess.BotMotionSummary motion = server.measureBotMotion();
         Trial trial = new Trial(sampleRound, complete, minimumBots, motion.walkers(), motion.moved(),
             motion.walkers() == 0 ? Double.NaN : motion.totalDistance() / motion.walkers(),
-            counts.flyEvents(), counts.flyBots(), counts.afkBots(), externalPeak, window.gaps(), warmupAlerts, alerts.afkSeen());
+            counts.flyEvents(), counts.flyBots(), counts.afkBots(), externalPeak,
+            window.gaps(), warmupAlerts, seen, counts.afkKind(), everKind);
         if (sampleCount == 0) recordSecondSample(server);
         int sc = Math.max(1, sampleCount);
         long[] gcEnd = readGcTotals();
@@ -1969,11 +2008,63 @@ final class StressBenchEngine {
             (int) (sumEntities / sc), (int) (sumMonsters / sc), (int) (sumMobs / sc), (int) (sumItems / sc),
             sumHeapUsedMB / sc, peakHeapUsedMB, endSnap.heapMaxMB(),
             Math.max(0L, gcEnd[0] - tierStartGcCount), Math.max(0L, gcEnd[1] - tierStartGcTimeMs),
-            sumProcCpu / sc, peakProcCpu, sumSysCpu / sc, peakSysCpu
+            sumProcCpu / sc, peakProcCpu, sumSysCpu / sc, peakSysCpu,
+            roundTickRateMin, roundTickRateMax
+        );
+    }
+
+    private TierMetrics.EmergencySnapshot captureEmergencySnapshot(
+        ServerAccess server, State triggerStage, boolean guardTripped, TierMetrics holdMetrics
+    ) {
+        LoadGuard.WindowSnapshot win = guardTripped ? guard.lastTriggeredSnapshot() : guard.lastSnapshot();
+        ServerAccess.MemorySnapshot mem = null;
+        try {
+            mem = server.captureMemory();
+        } catch (RuntimeException ignored) {
+        }
+        Long heapUsedMB = (mem != null && mem.heapUsedMB() >= 0L) ? mem.heapUsedMB() : null;
+        Long heapMaxMB = (mem != null && mem.heapMaxMB() > 0L) ? mem.heapMaxMB()
+            : (holdMetrics != null && holdMetrics.heapMaxMB > 0L ? holdMetrics.heapMaxMB : null);
+        Double heapUsedPct = (heapUsedMB != null && heapMaxMB != null && heapMaxMB > 0L)
+            ? ((heapUsedMB * 100.0) / heapMaxMB) : null;
+        Long samplingPeakMB = holdMetrics != null ? holdMetrics.heapUsedPeakMB : null;
+        Double samplingPeakPct = holdMetrics != null ? holdMetrics.heapPeakPct : null;
+
+        List<String> conds = new ArrayList<>();
+        if (win != null && win.tpsBelowThreshold()) {
+            conds.add(TierMetrics.EmergencySnapshot.COND_WINDOW_TPS);
+        }
+        if (win != null && win.msptAboveThreshold()) {
+            conds.add(TierMetrics.EmergencySnapshot.COND_WINDOW_MSPT);
+        }
+        if (holdMetrics != null && holdMetrics.heapPeakPct > 95.0) {
+            conds.add(TierMetrics.EmergencySnapshot.COND_HEAP_PEAK);
+        }
+        if (conds.isEmpty() && win == null && holdMetrics != null) {
+            if (holdMetrics.tpsAvg < 10.0) conds.add(TierMetrics.EmergencySnapshot.COND_ROUND_TPS);
+            if (holdMetrics.msptAvg > 85.0) conds.add(TierMetrics.EmergencySnapshot.COND_ROUND_MSPT);
+        }
+        return new TierMetrics.EmergencySnapshot(
+            triggerStage != null ? triggerStage.name() : null,
+            win != null ? win.windowTps() : null,
+            win != null ? win.windowMeanMspt() : null,
+            heapUsedMB,
+            heapMaxMB,
+            heapUsedPct,
+            samplingPeakMB,
+            samplingPeakPct,
+            List.copyOf(conds)
         );
     }
 
     private void finishAndReport(ServerAccess server, StopKind stopKind, State stopStage, String reason) {
+        finishAndReport(server, stopKind, stopStage, reason, null);
+    }
+
+    private void finishAndReport(
+        ServerAccess server, StopKind stopKind, State stopStage, String reason,
+        TierMetrics.EmergencySnapshot emergencySnapshot
+    ) {
         if (state == State.IDLE) return; // Idempotent guard: never emit duplicate reports!
         finishPlacement(server, false);
         state = State.IDLE;
@@ -2025,7 +2116,8 @@ final class StressBenchEngine {
             reason,
             currentRunMapStatusCode,
             currentRunMapStatusText,
-            lang
+            lang,
+            emergencySnapshot
         );
 
         activePlan = null;
@@ -2042,7 +2134,7 @@ final class StressBenchEngine {
                 if (!cachedRunIds.contains(paths.runId)) {
                     cachedRunIds.add(0, paths.runId);
                 }
-                Runnable notify = () -> emitCompletionSummary(server, initiatorUuidSnapshot, lang, reason, removed, paths, tiersSnapshot);
+                Runnable notify = () -> emitCompletionSummary(server, initiatorUuidSnapshot, lang, meta, reason, removed, paths, tiersSnapshot);
                 if (stopKind == StopKind.SERVER_STOPPING || syncIoMode) {
                     notify.run();
                 } else {
@@ -2065,7 +2157,8 @@ final class StressBenchEngine {
 
     private void emitCompletionSummary(
         ServerAccess server, UUID initiatorUuid, StressBenchI18n.Lang lang,
-        String reason, int removed, TierMetrics.ReportPaths paths, List<TierMetrics> tiersSnapshot
+        TierMetrics.RunMetadata meta, String reason, int removed,
+        TierMetrics.ReportPaths paths, List<TierMetrics> tiersSnapshot
     ) {
         boolean en = lang.isEnglish();
         TierMetrics.Verdict v = paths.verdict;
@@ -2075,15 +2168,27 @@ final class StressBenchEngine {
         sendToAdmins(server, initiatorUuid, ServerAccess.ChatLine.text(
             en ? "§fStop Reason: §e" + reason + " §7(cleaned up " + removed + " bot(s))"
                : "§f结束原因: §e" + reason + " §7(已清理 " + removed + " 个假人)"));
-        sendToAdmins(server, initiatorUuid, ServerAccess.ChatLine.text(
-            en ? "§aQualified Optimal (This Run): §l" + v.optimalBotText(lang) + " §7(" + v.optimalCaveat(lang) + ")"
-               : "§a本次达标(流畅最高档): §l" + v.optimalBotText(lang) + " §7(" + v.optimalCaveat(lang) + ")"));
-        sendToAdmins(server, initiatorUuid, ServerAccess.ChatLine.text(
-            en ? "§eQualified Acceptable (This Run): §l" + v.maxBotText(lang) + " §7(" + v.acceptableCaveat(lang) + ")"
-               : "§e本次达标(可用最高档): §l" + v.maxBotText(lang) + " §7(" + v.acceptableCaveat(lang) + ")"));
-        sendToAdmins(server, initiatorUuid, ServerAccess.ChatLine.text(
-            en ? "§bRepeat-Verified (>=3x,>=30s): §fOptimal " + v.verifiedOptimalText(lang) + " / Acceptable " + v.verifiedAcceptableText(lang)
-               : "§b已重复验证(>=3轮且>=30s): §f流畅 " + v.verifiedOptimalText(lang) + " / 可用 " + v.verifiedAcceptableText(lang)));
+        TierMetrics.EmergencySnapshot emerg = meta != null ? meta.resolvedEmergencySnapshot() : null;
+        if (emerg != null) {
+            sendToAdmins(server, initiatorUuid, ServerAccess.ChatLine.text(
+                (en ? "§cEmergency Trigger Snapshot: §f" : "§c紧急保护触发实测: §f") + emerg.summaryLine(lang)));
+        }
+        if (v.speedAdjusted) {
+            sendToAdmins(server, initiatorUuid, ServerAccess.ChatLine.text(String.format(Locale.ROOT, en
+                ? "§e[Speed-Adjusted Experiment] §fTarget tick rate %.1f-%.1f TPS (!= 20.0); raw data preserved, excluded from standard 20 TPS capacity verdicts."
+                : "§e[调速实验] §f目标 Tick 速率 %.1f–%.1f TPS（非默认 20.0）；原始数据已保留，不输出标准 20 TPS 容量结论。",
+                v.targetTickRateMin, v.targetTickRateMax)));
+        } else {
+            sendToAdmins(server, initiatorUuid, ServerAccess.ChatLine.text(
+                en ? "§aQualified Optimal (This Run): §l" + v.optimalBotText(lang) + " §7(" + v.optimalCaveat(lang) + ")"
+                   : "§a本次达标(流畅最高档): §l" + v.optimalBotText(lang) + " §7(" + v.optimalCaveat(lang) + ")"));
+            sendToAdmins(server, initiatorUuid, ServerAccess.ChatLine.text(
+                en ? "§eQualified Acceptable (This Run): §l" + v.maxBotText(lang) + " §7(" + v.acceptableCaveat(lang) + ")"
+                   : "§e本次达标(可用最高档): §l" + v.maxBotText(lang) + " §7(" + v.acceptableCaveat(lang) + ")"));
+            sendToAdmins(server, initiatorUuid, ServerAccess.ChatLine.text(
+                en ? "§bRepeat-Verified (>=3x,>=30s): §fOptimal " + v.verifiedOptimalText(lang) + " / Acceptable " + v.verifiedAcceptableText(lang)
+                   : "§b已重复验证(>=3轮且>=30s): §f流畅 " + v.verifiedOptimalText(lang) + " / 可用 " + v.verifiedAcceptableText(lang)));
+        }
         if (tiersSnapshot.stream().anyMatch(t -> t.trial.contaminated() || t.realPlayers > 0 || t.trial.moved() < t.trial.walkers())) {
             sendToAdmins(server, initiatorUuid, ServerAccess.ChatLine.text(
                 en ? "§eSome samples recorded interference; review behavior table and retest."
@@ -2101,7 +2206,10 @@ final class StressBenchEngine {
             "§6======================================================"));
     }
 
-    // ---- History, Last, and Compare (Async Off-Main-Thread I/O) ----
+    // ---- History, Last, Report Details, and Compare (Async Off-Main-Thread I/O) ----
+
+    private static final int REPORT_PAGE_SIZE = 8;
+    private static final int COMPARE_PAGE_SIZE = 5;
 
     int lastReportCommand(ServerAccess.Caller caller) {
         if (!checkAdmin(caller)) return 0;
@@ -2109,52 +2217,233 @@ final class StressBenchEngine {
         StressBenchI18n.Lang lang = getLanguage();
         Path reportsDir = server.serverDirectory().resolve("reports");
         submitIoTask(() -> {
-            List<ReportHistory.RunRecord> recent = ReportHistory.listRecent(reportsDir, 2);
+            ReportHistory.HistoryScan scan = ReportHistory.scanRecent(reportsDir, 2);
+            List<ReportHistory.RunRecord> recent = scan.validRuns();
+            int skippedCount = scan.skippedEntries().size();
             Runnable reply = () -> {
                 if (recent.isEmpty()) {
                     caller.sendSuccessText(StressBenchI18n.t(lang, "history.empty"));
+                    if (skippedCount > 0) {
+                        caller.sendSuccessText(StressBenchI18n.t(lang, "history.skipped_notice", skippedCount));
+                    }
                     return;
                 }
                 ReportHistory.RunRecord latest = recent.get(0);
+                String prevId = recent.size() >= 2 ? recent.get(1).runId() : null;
                 boolean en = lang.isEnglish();
+
                 caller.sendSuccessText(en ? "§6========== Latest StressBench Report =========="
                                           : "§6========== 最近一次 StressBench 报告 ==========");
+                String speedTag = latest.speedAdjusted()
+                    ? String.format(Locale.ROOT, en ? " §e[Speed-Adjusted %.1f-%.1f TPS]" : " §e[调速实验 %.1f–%.1f TPS]",
+                        latest.targetTickRateMin() != null ? latest.targetTickRateMin() : 20.0,
+                        latest.targetTickRateMax() != null ? latest.targetTickRateMax() : 20.0)
+                    : "";
                 caller.sendSuccessText(String.format(Locale.ROOT, en
-                    ? "§fRun: §b%s §7| Time: %s | Mode: §e%s §7| Ladder: %s->%s"
-                    : "§f运行: §b%s §7| 时间: %s | 场景: §e%s §7| 阶梯: %s→%s",
+                    ? "§fRun: §b%s §7| %s | Mode: §e%s §7| Ladder: %s->%s%s"
+                    : "§f运行: §b%s §7| %s | 场景: §e%s §7| 阶梯: %s→%s%s",
                     latest.displayTitle(), safe(latest.generatedAt(), lang), safe(latest.scenario(), lang),
-                    safe(latest.startBots(), lang), safe(latest.maxBots(), lang)));
-                caller.sendSuccessText((en ? "§fStop Reason: §e" : "§f结束原因: §e") + safe(latest.stopReason(), lang));
+                    safe(latest.startBots(), lang), safe(latest.maxBots(), lang), speedTag));
                 caller.sendSuccessText(String.format(Locale.ROOT, en
-                    ? "§7Settings: VD=%s SD=%s Preload=%s | Rounds recorded: %d"
-                    : "§7配置: 视距=%s 模拟=%s 并发=%s | 已录轮次: %d",
-                    safe(latest.viewDistance(), lang), safe(latest.simDistance(), lang), safe(latest.preloadConcurrency(), lang), latest.rounds().size()));
-                for (var r : latest.rounds()) {
-                    caller.sendSuccessText(String.format(Locale.ROOT, en
-                        ? "§7  Tier %d, round %d/%d (%d bots): %s | TPS %.2f (min5s %s) | P95 %.2fms | Max %.2fms"
-                        : "§7  第 %d 档，第 %d/%d 轮 (%d人): %s | TPS %.2f (低5s %s) | P95 %.2fms | 最长 %.2fms",
-                        r.tierIndex(), r.round(), r.plannedRounds(), r.targetBots(), r.localizedGrade(lang),
-                        r.tpsAvg(), TierMetrics.number(r.tpsMin5s()), r.msptP95(), r.msptMax()));
+                    ? "§fStop: §e%s §7| VD=%s SD=%s Preload=%s | Rounds: %d"
+                    : "§f结束: §e%s §7| 视距=%s 模拟=%s 并发=%s | 已录轮次: %d",
+                    safe(latest.stopReason(), lang), safe(latest.viewDistance(), lang),
+                    safe(latest.simDistance(), lang), safe(latest.preloadConcurrency(), lang), latest.rounds().size()));
+                if (latest.emergencyTrigger() != null) {
+                    caller.sendSuccessText((en ? "§cEmergency Trigger: §f" : "§c紧急保护触发实测: §f")
+                        + latest.emergencyTrigger().summaryLine(lang));
                 }
+                caller.sendSuccessText(formatVerdictSummaryLine(latest, lang));
+
+                String riskLine = buildCompactRiskLine(latest, skippedCount, lang);
+                if (riskLine != null) {
+                    caller.sendSuccessText(riskLine);
+                }
+
+                int totalRounds = latest.rounds().size();
+                if (totalRounds > 0 && totalRounds <= 3) {
+                    for (var r : latest.rounds()) {
+                        caller.sendSuccessText(formatRoundDetailLine(r, lang));
+                    }
+                } else if (totalRounds > 3) {
+                    int totalPages = (totalRounds + REPORT_PAGE_SIZE - 1) / REPORT_PAGE_SIZE;
+                    long distinctTiers = latest.rounds().stream().mapToInt(ReportHistory.RoundRow::targetBots).distinct().count();
+                    caller.sendSuccessText(String.format(Locale.ROOT, en
+                        ? "§7Summary only (%d tiers, %d rounds, %d pages) to avoid chat flood."
+                        : "§7共 %d 档 %d 轮（%d 页），默认仅显示摘要避免刷屏。",
+                        distinctTiers, totalRounds, totalPages));
+                }
+
                 caller.sendSuccessText((en ? "§7Files: " : "§7文件: ") + "reports/stress_report_" + latest.runId() + ".md"
-                        + (latest.hasHtml() ? (" | stress_report_" + latest.runId() + ".html") : "")
-                        + " | stress_results_" + latest.runId() + ".csv");
-                if (!caller.isConsole() && recent.size() >= 2) {
-                    String prevId = recent.get(1).runId();
-                    caller.sendSuccess(ServerAccess.ChatLine.builder()
-                        .runBtn(en ? "[Compare with Previous]" : "[与上一次对比]", ServerAccess.TextColor.AQUA, true,
+                    + (latest.hasHtml() ? (" | stress_report_" + latest.runId() + ".html") : "")
+                    + " | stress_results_" + latest.runId() + ".csv");
+
+                int totalPages = Math.max(1, (totalRounds + REPORT_PAGE_SIZE - 1) / REPORT_PAGE_SIZE);
+                if (!caller.isConsole()) {
+                    var b = ServerAccess.ChatLine.builder()
+                        .runBtn(en ? ("[Details 1/" + totalPages + "]") : ("[分页明细 1/" + totalPages + "]"),
+                            ServerAccess.TextColor.GREEN, true,
+                            "/stresstest report " + latest.runId() + " 1",
+                            en ? ("Inspect paged rounds for " + latest.runId()) : ("按编号分页查看 " + latest.runId() + " 轮次明细"));
+                    if (prevId != null) {
+                        b.text("  ").runBtn(en ? "[Compare w/ Prev]" : "[与上一次对比]",
+                            ServerAccess.TextColor.AQUA, false,
                             "/stresstest compare " + prevId + " " + latest.runId(),
-                            en ? "Compare " + prevId + " vs " + latest.runId() : "对比 " + prevId + " 与 " + latest.runId())
-                        .text("  ")
-                        .runBtn(en ? "[History]" : "[历史列表]", ServerAccess.TextColor.YELLOW, false,
-                            "/stresstest history", en ? "View history" : "查看历史列表")
-                        .build());
+                            en ? ("Compare " + prevId + " vs " + latest.runId()) : ("对比 " + prevId + " 与 " + latest.runId()));
+                    }
+                    b.text("  ").runBtn(en ? "[History]" : "[历史列表]", ServerAccess.TextColor.YELLOW, false,
+                        "/stresstest history", en ? "View history" : "查看历史列表");
+                    caller.sendSuccess(b.build());
+                } else {
+                    String cmdHint = (en ? "§7Details: " : "§7分页明细: ") + "stresstest report " + latest.runId() + " 1"
+                        + (prevId != null ? ((en ? " | Compare: " : " | 对比: ") + "stresstest compare " + prevId + " " + latest.runId()) : "");
+                    caller.sendSuccessText(cmdHint);
                 }
                 caller.sendSuccessText("§6================================================");
             };
             if (syncIoMode) reply.run(); else server.executeOnMainThread(reply);
         });
         return 1;
+    }
+
+    int reportDetailCommand(ServerAccess.Caller caller, String rawRunId, int page) {
+        if (!checkAdmin(caller)) return 0;
+        ServerAccess server = caller.server();
+        StressBenchI18n.Lang lang = getLanguage();
+        String runId = ReportHistory.sanitizeRunId(rawRunId);
+        if (runId == null) {
+            caller.sendFailure(StressBenchI18n.t(lang, "history.invalid_id", rawRunId));
+            return 0;
+        }
+        Path reportsDir = server.serverDirectory().resolve("reports");
+        final int[] resultCode = { 1 };
+        submitIoTask(() -> {
+            ReportHistory.RunLoadResult load = ReportHistory.inspectRun(reportsDir, runId);
+            Runnable reply = () -> {
+                if (!load.isValid()) {
+                    caller.sendFailure(StressBenchI18n.t(lang, "history.load_failed", runId, load.error(lang)));
+                    resultCode[0] = 0;
+                    return;
+                }
+                ReportHistory.RunRecord rec = load.record();
+                boolean en = lang.isEnglish();
+                int totalRounds = rec.rounds().size();
+                int totalPages = Math.max(1, (totalRounds + REPORT_PAGE_SIZE - 1) / REPORT_PAGE_SIZE);
+                if (page < 1 || page > totalPages) {
+                    caller.sendFailure(StressBenchI18n.t(lang, "history.page_oob", page, rec.runId(), totalPages, totalPages));
+                    resultCode[0] = 0;
+                    return;
+                }
+
+                caller.sendSuccessText(String.format(Locale.ROOT, en
+                    ? "§6=== Report %s · Page %d/%d (%d round(s)) ==="
+                    : "§6=== 报告 %s · 第 %d/%d 页（共 %d 轮）===",
+                    rec.displayTitle(), page, totalPages, totalRounds));
+                if (totalRounds == 0) {
+                    caller.sendSuccessText(en
+                        ? "§7No sampling rounds were recorded in this report (stopped before HOLD)."
+                        : "§7该报告无正式采样轮次记录（采样前已停止）。");
+                } else {
+                    int from = (page - 1) * REPORT_PAGE_SIZE;
+                    int to = Math.min(totalRounds, from + REPORT_PAGE_SIZE);
+                    for (int i = from; i < to; i++) {
+                        caller.sendSuccessText(formatRoundDetailLine(rec.rounds().get(i), lang));
+                    }
+                }
+                if (rec.hasCorruptions()) {
+                    caller.sendSuccessText(String.format(Locale.ROOT, en
+                        ? "§eNote: %d corrupted CSV row(s) skipped in this report."
+                        : "§e提醒: 该报告存在 %d 条损坏的 CSV 数据行，已跳过。",
+                        rec.corruptions().size()));
+                }
+
+                if (!caller.isConsole()) {
+                    var nav = ServerAccess.ChatLine.builder().text(en ? "§7Page: " : "§7翻页: ");
+                    if (page > 1) {
+                        nav.runBtn(en ? "[< Prev]" : "[◀ 上一页]", ServerAccess.TextColor.AQUA, true,
+                            "/stresstest report " + rec.runId() + " " + (page - 1),
+                            en ? ("Page " + (page - 1) + " of " + rec.runId()) : ("查看 " + rec.runId() + " 第 " + (page - 1) + " 页"));
+                    } else {
+                        nav.text(en ? "§8[< Prev]" : "§8[◀ 上一页]");
+                    }
+                    nav.text("  ");
+                    if (page < totalPages) {
+                        nav.runBtn(en ? "[Next >]" : "[下一页 ▶]", ServerAccess.TextColor.AQUA, true,
+                            "/stresstest report " + rec.runId() + " " + (page + 1),
+                            en ? ("Page " + (page + 1) + " of " + rec.runId()) : ("查看 " + rec.runId() + " 第 " + (page + 1) + " 页"));
+                    } else {
+                        nav.text(en ? "§8[Next >]" : "§8[下一页 ▶]");
+                    }
+                    nav.text("  ").runBtn(en ? "[History]" : "[历史列表]", ServerAccess.TextColor.GRAY, false,
+                        "/stresstest history", en ? "Back to history" : "返回历史列表");
+                    caller.sendSuccess(nav.build());
+                } else {
+                    List<String> cmds = new ArrayList<>();
+                    if (page > 1) cmds.add((en ? "Prev: " : "上一页: ") + "stresstest report " + rec.runId() + " " + (page - 1));
+                    if (page < totalPages) cmds.add((en ? "Next: " : "下一页: ") + "stresstest report " + rec.runId() + " " + (page + 1));
+                    if (!cmds.isEmpty()) {
+                        caller.sendSuccessText("§7" + String.join(" | ", cmds));
+                    }
+                }
+            };
+            if (syncIoMode) reply.run(); else server.executeOnMainThread(reply);
+        });
+        return resultCode[0];
+    }
+
+    private static String formatVerdictSummaryLine(ReportHistory.RunRecord rec, StressBenchI18n.Lang lang) {
+        boolean en = lang.isEnglish();
+        if (rec.speedAdjusted()) {
+            return en
+                ? "§eVerdict: Speed-adjusted experiment (non-20 TPS) — raw metrics preserved, excluded from standard capacity."
+                : "§e结论: 调速实验（非 20 TPS）— 原始数据已保留，不计入常规 20 TPS 容量结论。";
+        }
+        String qOpt = rec.qualifiedOptimalBots() != null ? (rec.qualifiedOptimalBots() > 0 ? rec.qualifiedOptimalBots() + "b" : "0") : safe(null, lang);
+        String qAcc = rec.qualifiedAcceptableBots() != null ? (rec.qualifiedAcceptableBots() > 0 ? rec.qualifiedAcceptableBots() + "b" : "0") : safe(null, lang);
+        String vOpt = rec.verifiedOptimalBots() != null ? (rec.verifiedOptimalBots() > 0 ? rec.verifiedOptimalBots() + "b" : "0") : safe(null, lang);
+        String vAcc = rec.verifiedAcceptableBots() != null ? (rec.verifiedAcceptableBots() > 0 ? rec.verifiedAcceptableBots() + "b" : "0") : safe(null, lang);
+        return String.format(Locale.ROOT, en
+            ? "§aQualified: §fOpt %s / Acc %s §7| §bRepeat-Verified: §fOpt %s / Acc %s"
+            : "§a本次达标: §f流畅 %s / 可用 %s §7| §b已重复验证: §f流畅 %s / 可用 %s",
+            qOpt, qAcc, vOpt, vAcc);
+    }
+
+    private static String buildCompactRiskLine(ReportHistory.RunRecord rec, int skippedCount, StressBenchI18n.Lang lang) {
+        boolean en = lang.isEnglish();
+        List<String> notes = new ArrayList<>();
+        double worstTick = 0.0;
+        boolean interference = false;
+        boolean truncated = false;
+        for (var r : rec.rounds()) {
+            worstTick = Math.max(worstTick, r.msptMax());
+            if (!r.complete()) truncated = true;
+            if (r.realPlayers() > 0 || (r.issues() != null && !r.issues().isBlank()
+                && !r.issues().equals("未观察到异常") && !r.issues().equalsIgnoreCase("None observed"))) {
+                interference = true;
+            }
+        }
+        if (worstTick >= 250.0) {
+            notes.add(String.format(Locale.ROOT, en ? "Severe spike %.1fms" : "严重尖峰 %.1fms", worstTick));
+        }
+        if (interference) notes.add(en ? "Interference recorded" : "存在干扰记录");
+        if (truncated) notes.add(en ? "Truncated round(s)" : "含未完成轮次");
+        if (rec.hasCorruptions()) {
+            notes.add(en ? (rec.corruptions().size() + " corrupted CSV row(s)") : (rec.corruptions().size() + " 条损坏 CSV 行"));
+        }
+        if (skippedCount > 0) {
+            notes.add(en ? ("skipped " + skippedCount + " invalid/orphan entry(s)") : ("已跳过 " + skippedCount + " 条损坏/孤立记录"));
+        }
+        if (notes.isEmpty()) return null;
+        return (en ? "§eRisks/Notes: §f" : "§e风险与提示: §f") + String.join(en ? "; " : "；", notes);
+    }
+
+    private static String formatRoundDetailLine(ReportHistory.RoundRow r, StressBenchI18n.Lang lang) {
+        boolean en = lang.isEnglish();
+        return String.format(Locale.ROOT, en
+            ? "§7  Tier %d, round %d/%d (%d bots): %s | TPS %.2f (min5s %s) | P95 %.2fms | Max %.2fms"
+            : "§7  第 %d 档，第 %d/%d 轮 (%d人): %s | TPS %.2f (低5s %s) | P95 %.2fms | 最长 %.2fms",
+            r.tierIndex(), r.round(), r.plannedRounds(), r.targetBots(), r.localizedGrade(lang),
+            r.tpsAvg(), TierMetrics.number(r.tpsMin5s()), r.msptP95(), r.msptMax());
     }
 
     int historyCommand(ServerAccess.Caller caller, int limit) {
@@ -2164,12 +2453,17 @@ final class StressBenchEngine {
         Path reportsDir = server.serverDirectory().resolve("reports");
         int capped = Math.max(1, Math.min(30, limit));
         submitIoTask(() -> {
-            List<ReportHistory.RunRecord> list = ReportHistory.listRecent(reportsDir, capped);
+            ReportHistory.HistoryScan scan = ReportHistory.scanRecent(reportsDir, capped);
+            List<ReportHistory.RunRecord> list = scan.validRuns();
+            int skippedCount = scan.skippedEntries().size();
             cachedRunIds.clear();
             for (var r : list) cachedRunIds.add(r.runId());
             Runnable reply = () -> {
                 if (list.isEmpty()) {
                     caller.sendSuccessText(StressBenchI18n.t(lang, "history.empty"));
+                    if (skippedCount > 0) {
+                        caller.sendSuccessText(StressBenchI18n.t(lang, "history.skipped_notice", skippedCount));
+                    }
                     return;
                 }
                 boolean en = lang.isEnglish();
@@ -2179,24 +2473,33 @@ final class StressBenchEngine {
                 String latestId = list.get(0).runId();
                 for (int i = 0; i < list.size(); i++) {
                     ReportHistory.RunRecord r = list.get(i);
+                    String tag = r.speedAdjusted() ? (en ? " [Speed-Adj]" : " [调速]") : "";
                     String line = String.format(Locale.ROOT,
-                        "§e%d. §b%s §7| %s | %s->%s | %d rd(s) | %s",
-                        i + 1, r.displayTitle(), safe(r.scenario(), lang),
+                        "§e%d. §b%s §7| %s%s | %s->%s | %d rd(s) | %s",
+                        i + 1, r.displayTitle(), safe(r.scenario(), lang), tag,
                         safe(r.startBots(), lang), safe(r.maxBots(), lang), r.rounds().size(), safe(r.stopReason(), lang));
-                    if (!caller.isConsole() && i > 0) {
-                        caller.sendSuccess(ServerAccess.ChatLine.builder()
+                    if (!caller.isConsole()) {
+                        var b = ServerAccess.ChatLine.builder()
                             .text(line + " ")
-                            .runBtn(en ? "[Compare->Latest]" : "[对比最近]", ServerAccess.TextColor.AQUA, false,
+                            .runBtn(en ? "[Details]" : "[明细]", ServerAccess.TextColor.GREEN, false,
+                                "/stresstest report " + r.runId() + " 1",
+                                en ? ("Inspect " + r.runId()) : ("分页查看 " + r.runId()));
+                        if (i > 0) {
+                            b.text(" ").runBtn(en ? "[Compare->Latest]" : "[对比最近]", ServerAccess.TextColor.AQUA, false,
                                 "/stresstest compare " + r.runId() + " " + latestId,
-                                en ? "Compare " + r.runId() + " vs " + latestId : "以本项为基准对比 " + latestId)
-                            .build());
+                                en ? "Compare " + r.runId() + " vs " + latestId : "以本项为基准对比 " + latestId);
+                        }
+                        caller.sendSuccess(b.build());
                     } else {
                         caller.sendSuccessText(line);
                     }
                 }
+                if (skippedCount > 0) {
+                    caller.sendSuccessText(StressBenchI18n.t(lang, "history.skipped_notice", skippedCount));
+                }
                 caller.sendSuccessText(en
-                    ? "§7Compare any two: /stresstest compare <baseId> <candidateId>"
-                    : "§7对比任意两次: /stresstest compare <基准ID> <对比ID>");
+                    ? "§7Details: /stresstest report <id> [page] | Compare: /stresstest compare <baseId> <candidateId> [page]"
+                    : "§7查看明细: /stresstest report <ID> [页码] | 对比: /stresstest compare <基准ID> <对比ID> [页码]");
             };
             if (syncIoMode) reply.run(); else server.executeOnMainThread(reply);
         });
@@ -2204,12 +2507,15 @@ final class StressBenchEngine {
     }
 
     int compareCommand(ServerAccess.Caller caller, String baseRaw, String candRaw) {
+        return compareCommand(caller, baseRaw, candRaw, null);
+    }
+
+    int compareCommand(ServerAccess.Caller caller, String baseRaw, String candRaw, Integer requestedPage) {
         if (!checkAdmin(caller)) return 0;
         ServerAccess server = caller.server();
         StressBenchI18n.Lang lang = getLanguage();
         Path reportsDir = server.serverDirectory().resolve("reports");
 
-        // Validate user-supplied IDs upfront so traversal attempts fail immediately with return 0
         if (baseRaw != null && ReportHistory.sanitizeRunId(baseRaw) == null) {
             caller.sendFailure(StressBenchI18n.t(lang, "history.invalid_id", baseRaw));
             return 0;
@@ -2219,50 +2525,161 @@ final class StressBenchEngine {
             return 0;
         }
 
+        final int[] resultCode = { 1 };
         submitIoTask(() -> {
             String baseId = baseRaw != null ? ReportHistory.sanitizeRunId(baseRaw) : null;
             String candId = candRaw != null ? ReportHistory.sanitizeRunId(candRaw) : null;
-            List<String> ids = ReportHistory.listRunIds(reportsDir);
+            int skippedInvalid = 0;
+
             if (baseId == null && candId == null) {
-                if (ids.size() < 2) {
-                    Runnable r = () -> caller.sendFailure(StressBenchI18n.t(lang, "history.need_two"));
+                ReportHistory.HistoryScan scan = ReportHistory.scanRecent(reportsDir, 2);
+                skippedInvalid = scan.skippedEntries().size();
+                if (scan.validRuns().size() < 2) {
+                    int skippedFinal = skippedInvalid;
+                    Runnable r = () -> {
+                        caller.sendFailure(StressBenchI18n.t(lang, "history.need_two"));
+                        if (skippedFinal > 0) {
+                            caller.sendFailure(StressBenchI18n.t(lang, "history.skipped_notice", skippedFinal));
+                        }
+                        resultCode[0] = 0;
+                    };
                     if (syncIoMode) r.run(); else server.executeOnMainThread(r);
                     return;
                 }
-                candId = ids.get(0);
-                baseId = ids.get(1);
+                candId = scan.validRuns().get(0).runId();
+                baseId = scan.validRuns().get(1).runId();
             } else if (candId == null) {
-                if (ids.isEmpty()) {
-                    Runnable r = () -> caller.sendFailure(StressBenchI18n.t(lang, "history.empty"));
+                ReportHistory.HistoryScan scan = ReportHistory.scanRecent(reportsDir, 1);
+                skippedInvalid = scan.skippedEntries().size();
+                if (scan.validRuns().isEmpty()) {
+                    Runnable r = () -> {
+                        caller.sendFailure(StressBenchI18n.t(lang, "history.empty"));
+                        resultCode[0] = 0;
+                    };
                     if (syncIoMode) r.run(); else server.executeOnMainThread(r);
                     return;
                 }
-                candId = ids.get(0);
+                candId = scan.validRuns().get(0).runId();
             }
 
-            ReportHistory.RunRecord base = ReportHistory.loadRun(reportsDir, baseId);
-            if (base == null) {
+            ReportHistory.RunLoadResult baseLoad = ReportHistory.inspectRun(reportsDir, baseId);
+            if (!baseLoad.isValid()) {
                 String missing = baseId;
-                Runnable r = () -> caller.sendFailure(StressBenchI18n.t(lang, "history.not_found", missing));
+                Runnable r = () -> {
+                    caller.sendFailure(StressBenchI18n.t(lang, "history.load_failed", missing, baseLoad.error(lang)));
+                    resultCode[0] = 0;
+                };
                 if (syncIoMode) r.run(); else server.executeOnMainThread(r);
                 return;
             }
-            ReportHistory.RunRecord cand = ReportHistory.loadRun(reportsDir, candId);
-            if (cand == null) {
+            ReportHistory.RunLoadResult candLoad = ReportHistory.inspectRun(reportsDir, candId);
+            if (!candLoad.isValid()) {
                 String missing = candId;
-                Runnable r = () -> caller.sendFailure(StressBenchI18n.t(lang, "history.not_found", missing));
+                Runnable r = () -> {
+                    caller.sendFailure(StressBenchI18n.t(lang, "history.load_failed", missing, candLoad.error(lang)));
+                    resultCode[0] = 0;
+                };
                 if (syncIoMode) r.run(); else server.executeOnMainThread(r);
                 return;
             }
 
+            ReportHistory.RunRecord base = baseLoad.record();
+            ReportHistory.RunRecord cand = candLoad.record();
             ReportHistory.ComparisonResult result = ReportHistory.compare(base, cand, lang);
-            List<String> lines = ReportHistory.formatComparisonLines(result, lang);
+            int skippedFinal = skippedInvalid;
+
             Runnable reply = () -> {
-                for (String line : lines) caller.sendSuccessText(line);
+                boolean en = lang.isEnglish();
+                List<String> tierItems = new ArrayList<>();
+                for (ReportHistory.TierDelta d : result.matchedTiers()) {
+                    String line = ReportHistory.formatTierDeltaPrimaryLine(d, lang);
+                    if (d.basePrepSec() != null && d.targetPrepSec() != null) {
+                        line += String.format(Locale.ROOT, en
+                            ? " | Prep %.2fs->%.2fs (%s->%s)"
+                            : " | 准备 %.2fs→%.2fs (%s→%s)",
+                            d.basePrepSec(), d.targetPrepSec(), d.baseGrade(), d.targetGrade());
+                    }
+                    tierItems.add(line);
+                }
+                for (String sk : result.skippedTierNotes()) {
+                    tierItems.add("§7  - " + sk);
+                }
+
+                boolean usePaging = requestedPage != null || tierItems.size() > COMPARE_PAGE_SIZE;
+                if (!usePaging) {
+                    for (String line : ReportHistory.formatComparisonLines(result, lang)) {
+                        caller.sendSuccessText(line);
+                    }
+                    if (skippedFinal > 0) {
+                        caller.sendSuccessText(StressBenchI18n.t(lang, "history.skipped_notice", skippedFinal));
+                    }
+                    return;
+                }
+
+                int totalPages = Math.max(1, (tierItems.size() + COMPARE_PAGE_SIZE - 1) / COMPARE_PAGE_SIZE);
+                int page = requestedPage != null ? requestedPage : 1;
+                if (page < 1 || page > totalPages) {
+                    caller.sendFailure(StressBenchI18n.t(lang, "history.compare_page_oob",
+                        page, base.runId(), cand.runId(), totalPages, totalPages));
+                    resultCode[0] = 0;
+                    return;
+                }
+
+                caller.sendSuccessText(String.format(Locale.ROOT, en
+                    ? "§6=== Compare %s vs %s · Page %d/%d ==="
+                    : "§6=== 历史对比 %s vs %s · 第 %d/%d 页 ===",
+                    base.displayTitle(), cand.displayTitle(), page, totalPages));
+                if (page == 1 && !result.configDiffs().isEmpty()) {
+                    caller.sendSuccessText((en ? "§eEnv/Config Diffs: §7" : "§e配置/环境差异: §7")
+                        + String.join(en ? " | " : " | ", result.configDiffs().subList(0, Math.min(3, result.configDiffs().size())))
+                        + (result.configDiffs().size() > 3 ? (" (+" + (result.configDiffs().size() - 3) + ")") : ""));
+                }
+                if (tierItems.isEmpty()) {
+                    caller.sendSuccessText(en ? "§7No tier records to compare." : "§7无可对比档位记录。");
+                } else {
+                    int from = (page - 1) * COMPARE_PAGE_SIZE;
+                    int to = Math.min(tierItems.size(), from + COMPARE_PAGE_SIZE);
+                    for (int i = from; i < to; i++) {
+                        caller.sendSuccessText(tierItems.get(i));
+                    }
+                }
+                if (page == 1 && !result.qualityCaveats().isEmpty()) {
+                    caller.sendSuccessText((en ? "§eCaveat: " : "§e提示: ") + result.qualityCaveats().getFirst()
+                        + (result.qualityCaveats().size() > 1 ? (" (+" + (result.qualityCaveats().size() - 1) + ")") : ""));
+                }
+                if (skippedFinal > 0) {
+                    caller.sendSuccessText(StressBenchI18n.t(lang, "history.skipped_notice", skippedFinal));
+                }
+                String baseRun = base.runId();
+                String candRun = cand.runId();
+                if (!caller.isConsole()) {
+                    var nav = ServerAccess.ChatLine.builder().text(en ? "§7Page: " : "§7翻页: ");
+                    if (page > 1) {
+                        nav.runBtn(en ? "[< Prev]" : "[◀ 上一页]", ServerAccess.TextColor.AQUA, true,
+                            "/stresstest compare " + baseRun + " " + candRun + " " + (page - 1),
+                            en ? ("Compare page " + (page - 1)) : ("查看对比第 " + (page - 1) + " 页"));
+                    } else {
+                        nav.text(en ? "§8[< Prev]" : "§8[◀ 上一页]");
+                    }
+                    nav.text("  ");
+                    if (page < totalPages) {
+                        nav.runBtn(en ? "[Next >]" : "[下一页 ▶]", ServerAccess.TextColor.AQUA, true,
+                            "/stresstest compare " + baseRun + " " + candRun + " " + (page + 1),
+                            en ? ("Compare page " + (page + 1)) : ("查看对比第 " + (page + 1) + " 页"));
+                    } else {
+                        nav.text(en ? "§8[Next >]" : "§8[下一页 ▶]");
+                    }
+                    caller.sendSuccess(nav.build());
+                } else {
+                    List<String> cmds = new ArrayList<>();
+                    if (page > 1) cmds.add((en ? "Prev: " : "上一页: ") + "stresstest compare " + baseRun + " " + candRun + " " + (page - 1));
+                    if (page < totalPages) cmds.add((en ? "Next: " : "下一页: ") + "stresstest compare " + baseRun + " " + candRun + " " + (page + 1));
+                    if (!cmds.isEmpty()) caller.sendSuccessText("§7" + String.join(" | ", cmds));
+                }
             };
             if (syncIoMode) reply.run(); else server.executeOnMainThread(reply);
         });
-        return 1;
+        return resultCode[0];
     }
 
     // ---- Audience Isolation (Issue 8) ----
@@ -2311,7 +2728,8 @@ final class StressBenchEngine {
         if (targets.isEmpty()) return;
 
         long elapsedSec = (nowWallMs - phaseStartMs) / 1000L;
-        ServerAccess.LiveSnapshot snap = captureLiveSnapshot(server);
+        ServerAccess.PopulationSnapshot pop = server.capturePopulation();
+        ServerAccess.MemorySnapshot mem = server.captureMemory();
         StressBenchI18n.Lang lang = getLanguage();
         boolean en = lang.isEnglish();
         String bar;
@@ -2319,7 +2737,7 @@ final class StressBenchEngine {
             bar = String.format(Locale.ROOT, en
                 ? "§ePreparing %d/%d (T%d/%d) | Pending chunks %d | %ds"
                 : "§e准备假人 %d/%d (档%d/%d) | 等待区块 %d | 已用 %ds",
-                snap.activeBots(), currentTargetBots, currentTierIndex, activePlan.totalTiers(),
+                pop.activeBots(), currentTargetBots, currentTierIndex, activePlan.totalTiers(),
                 placement != null ? placement.pending() : 0, elapsedSec);
         } else if (state == State.WAITING_CONFIRM) {
             int timeout = activePlan.configSnapshot().customConfirmTimeoutSeconds;
@@ -2329,7 +2747,7 @@ final class StressBenchEngine {
             bar = String.format(Locale.ROOT, en
                 ? "§c[OVERLOAD PAUSED] §e%d bots retained! /stresstest stop (rec.) or continue %s%s"
                 : "§c[过载暂停] §e保留%d假人！/stresstest stop(推荐) 或 continue %s%s",
-                snap.activeBots(), activePauseToken, suf);
+                pop.activeBots(), activePauseToken, suf);
         } else {
             int totalSec = (state == State.WARMUP) ? activePlan.warmupSec() : activePlan.holdSec();
             LiveTickTracker.Snapshot perf = liveTicks.snapshot(nowNano, server.targetTickRate());
@@ -2339,8 +2757,8 @@ final class StressBenchEngine {
                 ? "§6[T%d/%d R%d/%d] §a%db §7(%s %d/%ds) | TPS:§e%s §fMSPT:§e%s §fHeap:§b%.0f%%"
                 : "§6[档%d/%d 轮%d/%d] §a%d人 §7(%s %d/%ds) | TPS:§e%s §fMSPT:§e%s §f堆:§b%.0f%%",
                 currentTierIndex, activePlan.totalTiers(), sampleRound, activePlan.samplesPerTier(),
-                snap.activeBots(), state.label(lang), elapsedSec, totalSec,
-                tps, mspt, (snap.heapUsedMB() * 100.0 / Math.max(1L, snap.heapMaxMB())));
+                pop.activeBots(), state.label(lang), elapsedSec, totalSec,
+                tps, mspt, (mem.heapUsedMB() * 100.0 / Math.max(1L, mem.heapMaxMB())));
         }
         for (ServerAccess.OnlineRecipient p : targets) {
             p.sendActionBar(bar);
@@ -2350,11 +2768,12 @@ final class StressBenchEngine {
     private void broadcastTierSummary(ServerAccess server, TierMetrics t, boolean partial) {
         StressBenchI18n.Lang lang = getLanguage();
         boolean en = lang.isEnglish();
-        String color = partial ? "§e" : switch (t.grade) {
+        boolean runSpeedAdjusted = Math.abs(runTickRateMin - 20.0) > 0.05 || Math.abs(runTickRateMax - 20.0) > 0.05;
+        String color = partial ? "§e" : (t.isSpeedAdjusted() || runSpeedAdjusted ? "§e" : switch (t.grade) {
             case OPTIMAL -> t.isSevereSpike() || t.isWindowTpsDrop() ? "§e" : "§a";
             case ACCEPTABLE -> "§e";
             case OVERLOADED -> "§c";
-        };
+        });
         // Issue 7 FIX: Never label a truncated round as "完成" or "流畅"!
         String statusWord = partial
             ? (en ? "Incomplete" : "采样未完成")
@@ -2364,7 +2783,9 @@ final class StressBenchEngine {
             : (t.isWindowTpsDrop() ? (en ? " [5s TPS Dip]" : " [⚠5s掉速]") : "");
         String gradeLabel = partial
             ? (en ? "Incomplete (Unrated)" : "采样未完成(不计入)")
-            : (t.grade.localized(lang) + riskTag);
+            : ((t.isSpeedAdjusted() || runSpeedAdjusted)
+                ? StressBenchI18n.t(lang, "grade.speed_adjusted")
+                : (t.grade.localized(lang) + riskTag));
 
         String tag = String.format(Locale.ROOT, en ? " Rd %d/%d%s" : " 第%d/%d轮%s",
             t.trial.round(), activePlan.samplesPerTier(),
@@ -2492,6 +2913,9 @@ final class StressBenchEngine {
 
     private ServerAccess.LiveSnapshot captureLiveSnapshot(ServerAccess server) {
         ensureCpuSamplerStarted();
-        return server.captureLiveSnapshot(cachedProcCpuPct, cachedSysCpuPct);
+        ServerAccess.LiveSnapshot snap = server.captureLiveSnapshot(cachedProcCpuPct, cachedSysCpuPct);
+        cachedWorldSnapshot = snap;
+        cachedWorldSnapshotNano = server.nanoTime();
+        return snap;
     }
 }

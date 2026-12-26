@@ -70,10 +70,10 @@ final class HtmlReportRenderer {
         sb.append("<span class=\"badge\">").append(escapeHtml(String.format(Locale.ROOT,
             "VD=%d / SD=%d / Preload=%d", meta.viewDistance(), meta.simDistance(), cfg.preloadConcurrency)))
             .append("</span>");
-        if (meta.tickRateModified()) {
+        if (verdict.speedAdjusted || meta.tickRateModified()) {
             sb.append("<span class=\"badge warn\">").append(escapeHtml(String.format(Locale.ROOT,
-                en ? "Target Tick Rate Modified: %.1f-%.1f TPS" : "目标Tick速率已调整: %.1f-%.1f TPS",
-                meta.targetTickRateMin(), meta.targetTickRateMax()))).append("</span>");
+                en ? "Speed-Adjusted Experiment: %.1f-%.1f TPS (Non-20 TPS)" : "调速实验: %.1f–%.1f TPS (非标准 20 TPS)",
+                verdict.targetTickRateMin, verdict.targetTickRateMax))).append("</span>");
         }
         if (meta.modpackId() != null && !meta.modpackId().isBlank()) {
             sb.append("<span class=\"badge\">").append(escapeHtml((en ? "Modpack: " : "整合包: ") + meta.modpackId()))
@@ -93,24 +93,38 @@ final class HtmlReportRenderer {
 
         // Section 1: Summary Cards & Homepage Table
         sb.append("<section id=\"summary\"><h2>").append(en ? "1. Verdict & Data Quality" : "一、核心结论与数据质量").append("</h2>\n");
+        TierMetrics.EmergencySnapshot emerg = meta.resolvedEmergencySnapshot();
+        if (emerg != null) {
+            sb.append("<div class=\"box\" style=\"border-left:4px solid var(--danger);background:#fff5f5\"><h3>")
+                .append(en ? "Emergency Guard Trigger Snapshot" : "紧急保护触发实测")
+                .append("</h3><div class=\"kv-grid\">")
+                .append(kv(en ? "Active Stage" : "运行阶段", emerg.stageText(lang)))
+                .append(kv(en ? "5s Window TPS" : "5 秒窗口 TPS", emerg.windowTpsText(lang)))
+                .append(kv(en ? "5s Window Mean MSPT" : "5 秒窗口均值 MSPT", emerg.windowMeanMsptText(lang)))
+                .append(kv(en ? "Heap Usage" : "堆占用", emerg.heapText(lang)))
+                .append(kv(en ? "Triggered By" : "触发条件", emerg.conditionsText(lang)))
+                .append("</div></div>\n");
+        }
         sb.append("<div class=\"cards\">");
         sb.append(metricCard(
             en ? "Qualified Optimal (This Run)" : "本次达标 · 流畅最高档",
             verdict.optimalBotText(lang),
             verdict.optimalCaveat(lang),
-            verdict.optimalBots > 0 ? (verdict.hasSpikeRiskInOptimal ? "warn" : "ok") : "muted"
+            verdict.speedAdjusted ? "warn" : (verdict.optimalBots > 0 ? (verdict.hasSpikeRiskInOptimal ? "warn" : "ok") : "muted")
         ));
         sb.append(metricCard(
             en ? "Qualified Acceptable (This Run)" : "本次达标 · 可用最高档",
             verdict.maxBotText(lang),
             verdict.acceptableCaveat(lang),
-            verdict.maxBots > 0 ? (verdict.hasSpikeRiskInAcceptable ? "warn" : "ok") : "muted"
+            verdict.speedAdjusted ? "warn" : (verdict.maxBots > 0 ? (verdict.hasSpikeRiskInAcceptable ? "warn" : "ok") : "muted")
         ));
         sb.append(metricCard(
             en ? "Repeat-Verified Optimal (>=3x, >=30s)" : "已重复验证 · 流畅最高档",
             verdict.verifiedOptimalText(lang),
-            en ? "Requires >=3 complete rounds, >=30s each, no interference or severe spikes"
-               : "需满足每档 >=3 轮、单轮 >=30s、无干扰且无严重尖峰/掉速",
+            verdict.speedAdjusted
+                ? (en ? "Disabled for non-20 TPS speed-adjusted runs" : "调速实验不计入标准 20 TPS 重复验证容量")
+                : (en ? "Requires >=3 complete rounds, >=30s each, no interference or severe spikes"
+                      : "需满足每档 >=3 轮、单轮 >=30s、无干扰且无严重尖峰/掉速"),
             verdict.verifiedOptimalBots > 0 ? "ok" : "warn"
         ));
         sb.append(metricCard(
@@ -155,9 +169,10 @@ final class HtmlReportRenderer {
             sb.append("</tr></thead><tbody>");
             for (TierSummary s : verdict.summaries) {
                 String cls = !s.valid() ? "pill muted"
-                    : (s.worst() == TierMetrics.Grade.OVERLOADED ? "pill danger"
-                        : (s.hasStutterRisk() ? "pill warn"
-                            : (s.worst() == TierMetrics.Grade.OPTIMAL ? "pill ok" : "pill warn")));
+                    : (s.speedAdjusted() ? "pill warn"
+                        : (s.worst() == TierMetrics.Grade.OVERLOADED ? "pill danger"
+                            : (s.hasStutterRisk() ? "pill warn"
+                                : (s.worst() == TierMetrics.Grade.OPTIMAL ? "pill ok" : "pill warn"))));
                 sb.append("<tr>");
                 sb.append("<td class=\"num\">").append(s.target()).append("</td>");
                 sb.append("<td class=\"num\">").append(s.rounds()).append('/').append(s.plannedRounds()).append("</td>");
@@ -228,7 +243,7 @@ final class HtmlReportRenderer {
                 sb.append("<td>").append(t.tierIndex).append('/').append(t.trial.round()).append("</td>");
                 sb.append("<td class=\"num\">").append(t.activeBots).append('/').append(t.targetBots).append("</td>");
                 sb.append("<td class=\"num\">").append(String.format(Locale.ROOT, "%.1f", t.durationSec)).append("</td>");
-                sb.append("<td>").append(escapeHtml(t.effectiveGradeLabel(lang))).append("</td>");
+                sb.append("<td>").append(escapeHtml(t.effectiveGradeLabel(lang, verdict.speedAdjusted))).append("</td>");
                 sb.append("<td class=\"num\">").append(String.format(Locale.ROOT, "%.2f / %s", t.tpsAvg, TierMetrics.number(t.tpsMin5s))).append("</td>");
                 sb.append("<td class=\"num\">").append(String.format(Locale.ROOT, "%.2f / %.2f / %.2f / %.2f / %.2f",
                     t.msptAvg, t.msptP50, t.msptP95, t.msptP99, t.msptMax)).append("</td>");
@@ -281,10 +296,12 @@ final class HtmlReportRenderer {
                 sb.append("</tr>");
             }
             sb.append("</tbody></table></div>");
+            sb.append("<p class=\"note\">").append(escapeHtml(en
+                ? "Displacement is net start-to-end horizontal distance (>= 1 block counts as moved; < 1 block is low walker displacement and does not by itself prove continuous blockage). AFK alerts are classified by actual registered bot role (stationary, walking, both, or role unknown) and still disqualify repeat-verification under strict AFK rules. NA means the alert source mod is not installed or unavailable (unmonitored, distinct from 0 observed alerts)."
+                : "位移指本轮起止点的水平直线距离（>= 1 格为达标，< 1 格记为步行位移不足，首尾净位移小不等于已证实全程受阻）。挂机(AFK)按假人实际注册角色区分驻留、步行、两者都有或角色未知，仍按严格 AFK 干扰规则提示复核。NA 表示对应告警源未安装或不可用（未监控，不等同于 0 次告警）。"))
+                .append("</p>");
         }
         sb.append("</div></section>\n");
-
-        // Section 5: Preparation Cost
         sb.append("<section id=\"prep\"><h2>").append(en ? "5. Bot Preparation & Chunk Staging Cost" : "五、假人准备阶段与区块加载成本").append("</h2>\n");
         sb.append("<div class=\"box\">");
         if (preparations.isEmpty()) {
@@ -371,16 +388,28 @@ final class HtmlReportRenderer {
         int w = 520, h = 240, padL = 44, padR = 18, padT = 20, padB = 38;
         int pw = w - padL - padR, ph = h - padT - padB;
         int n = tiers.size();
+        double maxObs = 20.0;
+        for (TierMetrics t : tiers) {
+            if (Double.isFinite(t.tpsAvg)) maxObs = Math.max(maxObs, t.tpsAvg);
+            if (Double.isFinite(t.tpsMin5s)) maxObs = Math.max(maxObs, t.tpsMin5s);
+        }
+        double yMax = maxObs <= 20.5 ? 20.0 : Math.ceil(maxObs / 10.0) * 10.0;
+
         StringBuilder s = new StringBuilder();
         s.append("<svg class=\"chart\" viewBox=\"0 0 ").append(w).append(' ').append(h).append("\" role=\"img\">");
-        for (int tick : new int[] { 0, 5, 10, 15, 20 }) {
-            double y = padT + ph * (1.0 - tick / 20.0);
+        for (int i = 0; i <= 4; i++) {
+            double tick = yMax * i / 4.0;
+            double y = padT + ph * (1.0 - tick / yMax);
             s.append(String.format(Locale.ROOT, "<line x1=\"%d\" y1=\"%.1f\" x2=\"%d\" y2=\"%.1f\" class=\"grid\"/>", padL, y, w - padR, y));
-            s.append(String.format(Locale.ROOT, "<text x=\"%d\" y=\"%.1f\" class=\"axis\" text-anchor=\"end\">%d</text>", padL - 6, y + 4, tick));
+            s.append(String.format(Locale.ROOT, "<text x=\"%d\" y=\"%.1f\" class=\"axis\" text-anchor=\"end\">%.0f</text>", padL - 6, y + 4, tick));
         }
-        // Threshold lines
-        double yOpt = padT + ph * (1.0 - Math.min(20.0, cfg.optimalMinTps) / 20.0);
-        double yAcc = padT + ph * (1.0 - Math.min(20.0, cfg.acceptableMinTps) / 20.0);
+        // Threshold lines (plus 20 TPS standard line when yMax > 20)
+        if (yMax > 20.0) {
+            double y20 = padT + ph * (1.0 - 20.0 / yMax);
+            s.append(String.format(Locale.ROOT, "<line x1=\"%d\" y1=\"%.1f\" x2=\"%d\" y2=\"%.1f\" class=\"ref-ok\"/>", padL, y20, w - padR, y20));
+        }
+        double yOpt = padT + ph * (1.0 - Math.min(yMax, cfg.optimalMinTps) / yMax);
+        double yAcc = padT + ph * (1.0 - Math.min(yMax, cfg.acceptableMinTps) / yMax);
         s.append(String.format(Locale.ROOT, "<line x1=\"%d\" y1=\"%.1f\" x2=\"%d\" y2=\"%.1f\" class=\"ref-ok\"/>", padL, yOpt, w - padR, yOpt));
         s.append(String.format(Locale.ROOT, "<line x1=\"%d\" y1=\"%.1f\" x2=\"%d\" y2=\"%.1f\" class=\"ref-warn\"/>", padL, yAcc, w - padR, yAcc));
 
@@ -389,10 +418,10 @@ final class HtmlReportRenderer {
         for (int i = 0; i < n; i++) {
             TierMetrics t = tiers.get(i);
             double x = pointX(i, n, padL, pw);
-            double yAvg = padT + ph * (1.0 - Math.min(20.0, Math.max(0.0, t.tpsAvg)) / 20.0);
+            double yAvg = padT + ph * (1.0 - Math.min(yMax, Math.max(0.0, t.tpsAvg)) / yMax);
             avgPts.append(String.format(Locale.ROOT, "%.1f,%.1f ", x, yAvg));
             if (Double.isFinite(t.tpsMin5s)) {
-                double yMin = padT + ph * (1.0 - Math.min(20.0, Math.max(0.0, t.tpsMin5s)) / 20.0);
+                double yMin = padT + ph * (1.0 - Math.min(yMax, Math.max(0.0, t.tpsMin5s)) / yMax);
                 minPts.append(String.format(Locale.ROOT, "%.1f,%.1f ", x, yMin));
             }
             if (shouldDrawXLabel(i, n)) {
@@ -409,14 +438,14 @@ final class HtmlReportRenderer {
         for (int i = 0; i < n; i++) {
             TierMetrics t = tiers.get(i);
             double x = pointX(i, n, padL, pw);
-            double yAvg = padT + ph * (1.0 - Math.min(20.0, Math.max(0.0, t.tpsAvg)) / 20.0);
+            double yAvg = padT + ph * (1.0 - Math.min(yMax, Math.max(0.0, t.tpsAvg)) / yMax);
             String tip = String.format(Locale.ROOT, "%s | Avg TPS %.2f | Min5s %s | %s",
                 roundXLabel(t), t.tpsAvg, TierMetrics.number(t.tpsMin5s),
                 t.trial.complete() ? (en ? "Complete" : "完整") : (en ? "Truncated" : "截断"));
             s.append(String.format(Locale.ROOT, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"4.5\" class=\"%s\" data-tip=\"%s\"/>",
                 x, yAvg, t.trial.complete() ? "pt-primary" : "pt-trunc", escapeHtml(tip)));
             if (Double.isFinite(t.tpsMin5s)) {
-                double yMin = padT + ph * (1.0 - Math.min(20.0, Math.max(0.0, t.tpsMin5s)) / 20.0);
+                double yMin = padT + ph * (1.0 - Math.min(yMax, Math.max(0.0, t.tpsMin5s)) / yMax);
                 s.append(String.format(Locale.ROOT, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"3.5\" class=\"pt-warn\" data-tip=\"%s\"/>",
                     x, yMin, escapeHtml(tip)));
             }
@@ -503,7 +532,7 @@ final class HtmlReportRenderer {
     }
 
     private static String buildResourceSvg(List<TierMetrics> tiers, boolean en) {
-        int w = 960, h = 210, padL = 48, padR = 54, padT = 20, padB = 38;
+        int w = 960, h = 210, padL = 48, padR = 68, padT = 20, padB = 38;
         int pw = w - padL - padR, ph = h - padT - padB;
         int n = tiers.size();
         int maxChunks = 100;
@@ -516,15 +545,18 @@ final class HtmlReportRenderer {
             double y = padT + ph * (1.0 - p / 100.0);
             s.append(String.format(Locale.ROOT, "<line x1=\"%d\" y1=\"%.1f\" x2=\"%d\" y2=\"%.1f\" class=\"grid\"/>", padL, y, w - padR, y));
             s.append(String.format(Locale.ROOT, "<text x=\"%d\" y=\"%.1f\" class=\"axis\" text-anchor=\"end\">%d%%</text>", padL - 6, y + 4, p));
-            s.append(String.format(Locale.ROOT, "<text x=\"%d\" y=\"%.1f\" class=\"axis\" text-anchor=\"start\">%d</text>", w - padR + 6, y + 4, chunkScale * p / 100));
+            s.append(String.format(Locale.ROOT, "<text x=\"%d\" y=\"%.1f\" class=\"axis\" text-anchor=\"start\">%d</text>", w - padR + 12, y + 4, chunkScale * p / 100));
         }
 
         StringBuilder heapPts = new StringBuilder();
         StringBuilder cpuPts = new StringBuilder();
-        double barW = Math.min(28.0, Math.max(8.0, (pw / Math.max(1.0, n)) * 0.35));
+        double barW = Math.min(24.0, Math.max(8.0, (pw / Math.max(1.0, n)) * 0.32));
+        double plotInset = barW / 2.0 + 4.0;
+        double innerPadL = padL + plotInset;
+        double innerPw = Math.max(20.0, pw - plotInset * 2.0);
         for (int i = 0; i < n; i++) {
             TierMetrics t = tiers.get(i);
-            double x = pointX(i, n, padL, pw);
+            double x = pointX(i, n, innerPadL, innerPw);
             double chH = ph * (Math.min(chunkScale, t.chunksTotalAvg) / (double) chunkScale);
             double yBar = padT + ph - chH;
             String tip = String.format(Locale.ROOT, "%s | Chunks %d (%+d) | Heap Peak %.1f%% (%dMB) | Proc CPU %.1f%%",
@@ -546,7 +578,7 @@ final class HtmlReportRenderer {
         }
         for (int i = 0; i < n; i++) {
             TierMetrics t = tiers.get(i);
-            double x = pointX(i, n, padL, pw);
+            double x = pointX(i, n, innerPadL, innerPw);
             double yHeap = padT + ph * (1.0 - Math.min(100.0, Math.max(0.0, t.heapPeakPct)) / 100.0);
             double yCpu = padT + ph * (1.0 - Math.min(100.0, Math.max(0.0, t.procCpuAvgPct)) / 100.0);
             String tip = String.format(Locale.ROOT, "%s | Heap %.1f%% | CPU %.1f%% | Chunks %d",
@@ -561,7 +593,7 @@ final class HtmlReportRenderer {
         return s.toString();
     }
 
-    private static double pointX(int index, int count, int padL, int pw) {
+    private static double pointX(int index, int count, double padL, double pw) {
         if (count <= 1) return padL + pw / 2.0;
         return padL + (pw * index) / (double) (count - 1);
     }
@@ -596,8 +628,8 @@ final class HtmlReportRenderer {
     private static final String CSS = """
         *{box-sizing:border-box}
         :root{--deep:#132c31;--ink:#20353a;--muted:#52696f;--green:#006456;--warn:#92401e;--danger:#b42318;--line:#d7e1dc;--paper:#f6f8f6;--card:#ffffff}
-        body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.65 'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',system-ui,sans-serif;overflow-wrap:anywhere}
-        .wrap{width:min(100% - 36px,1120px);margin:auto}
+        html,body{margin:0;max-width:100%;overflow-x:hidden;background:var(--paper);color:var(--ink);font:15px/1.65 'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',system-ui,sans-serif;overflow-wrap:anywhere}
+        .wrap{width:min(100% - 28px,1120px);margin:auto;max-width:100%}
         header{background:var(--deep);color:#fff;border-top:5px solid #72d6b7;padding:30px 0 26px}
         .meta{font:600 12px/1.6 Consolas,monospace;letter-spacing:.05em;color:#a4e7d3;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
         h1{margin:12px 0 8px;font-size:clamp(24px,3.2vw,34px);line-height:1.25}
@@ -611,20 +643,20 @@ final class HtmlReportRenderer {
         section{margin:0 0 28px;scroll-margin-top:16px}
         h2{margin:0 0 12px;font-size:20px}
         h3{margin:0 0 10px;font-size:16px}
-        .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin-bottom:16px}
-        .card{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--green);border-radius:10px;padding:14px 16px}
+        .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:14px;margin-bottom:16px}
+        .card{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--green);border-radius:10px;padding:14px 16px;min-width:0}
         .card.warn{border-left-color:var(--warn)}
         .card.danger{border-left-color:var(--danger)}
         .card.muted{border-left-color:#8aa0a6}
         .card-lbl{font-size:12.5px;color:var(--muted);font-weight:600}
         .card-val{font-size:18px;font-weight:700;margin:4px 0;color:var(--deep)}
         .card-sub{font-size:12.5px;color:var(--muted)}
-        .box{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:18px 20px;margin-bottom:14px}
+        .box{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:18px 20px;margin-bottom:14px;min-width:0;max-width:100%}
         .diag ul{margin:6px 0 10px;padding-left:20px}
         .diag li{margin:4px 0}
         .note{font-size:13px;color:var(--muted);margin:6px 0 0}
         .empty{color:var(--muted);font-style:italic;margin:4px 0}
-        .tbl-wrap{overflow-x:auto}
+        .tbl-wrap{overflow-x:auto;max-width:100%}
         table{width:100%;border-collapse:collapse;font-size:13.5px}
         th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
         th{background:#f1f6f4;font-weight:650;color:var(--deep)}
@@ -659,7 +691,8 @@ final class HtmlReportRenderer {
         .filters{display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap}
         .fbtn{border:1px solid var(--line);background:#f6f9f8;color:var(--ink);padding:5px 12px;border-radius:7px;cursor:pointer;font-size:13px}
         .fbtn.active{background:var(--deep);color:#fff;border-color:var(--deep)}
-        .kv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px}
+        .kv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px}
+        .kv{min-width:0}
         .kv .k{font-size:12px;color:var(--muted);font-weight:600}
         .kv .v{font:13.5px/1.5 Consolas,'Microsoft YaHei UI',monospace;color:var(--deep)}
         footer{border-top:1px solid var(--line);padding:16px 0 36px;color:var(--muted);font-size:13px}

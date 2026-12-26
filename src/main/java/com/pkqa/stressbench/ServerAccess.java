@@ -2,9 +2,12 @@ package com.pkqa.stressbench;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -70,6 +73,21 @@ interface ServerAccess {
         }
     }
 
+    record PopulationSnapshot(
+        int activeBots,
+        int externalFakes,
+        int realPlayers
+    ) {
+        int otherOnline() {
+            return externalFakes + realPlayers;
+        }
+    }
+
+    record MemorySnapshot(
+        long heapUsedMB,
+        long heapMaxMB
+    ) {}
+
     record LiveSnapshot(
         int activeBots,
         int externalFakes,
@@ -129,6 +147,13 @@ interface ServerAccess {
     void logError(String msg, Throwable error);
 
     Set<String> trackedBotNames();
+    default Map<String, AlertMonitor.BotRole> trackedBotRoles() {
+        Map<String, AlertMonitor.BotRole> map = new LinkedHashMap<>();
+        for (String name : trackedBotNames()) {
+            map.put(name, AlertMonitor.BotRole.UNKNOWN);
+        }
+        return map;
+    }
     int trackedBotCount();
     int otherOnlineCount();
     void tickBots(int tickCount, boolean paused);
@@ -141,8 +166,22 @@ interface ServerAccess {
         Consumer<String> onBotPlaced,
         Runnable onTicketRequested
     );
+    default PlacementQueue.Slot requestBotSlot(
+        int index,
+        Scenario mode,
+        BiConsumer<String, AlertMonitor.BotRole> onBotPlaced,
+        Runnable onTicketRequested
+    ) {
+        AlertMonitor.BotRole role = mode.route(index, overworldSpawnX(), overworldSpawnZ()).walking()
+            ? AlertMonitor.BotRole.WALKER : AlertMonitor.BotRole.STATIONARY;
+        return requestBotSlot(index, mode,
+            name -> { if (onBotPlaced != null) onBotPlaced.accept(name, role); },
+            onTicketRequested);
+    }
     int killAllBots();
 
+    PopulationSnapshot capturePopulation();
+    MemorySnapshot captureMemory();
     LiveSnapshot captureLiveSnapshot(double procCpuPct, double sysCpuPct);
     List<OnlineRecipient> onlineRealPlayers();
     void executeOnMainThread(Runnable runnable);

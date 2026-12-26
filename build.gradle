@@ -39,6 +39,8 @@ repositories {
 dependencies {
     implementation "maven.modrinth:bedsheet:${bedsheet_version_id}"
     testImplementation 'org.apache.logging.log4j:log4j-core:2.22.1'
+    // Minecraft supplies Gson on the server. Standalone JUnit runs without the game.
+    testRuntimeOnly 'com.google.code.gson:gson:2.10.1'
     testImplementation platform('org.junit:junit-bom:5.12.2')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

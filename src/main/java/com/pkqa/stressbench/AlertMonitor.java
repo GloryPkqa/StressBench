@@ -1,6 +1,8 @@
 package com.pkqa.stressbench;
 
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.apache.logging.log4j.Level;
@@ -10,12 +12,48 @@ import org.apache.logging.log4j.core.Logger;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.Property;
 
-/** Observe existing messages without changing log levels, cancelling events, or storing chat. */
+/** Observe existing messages without changing log levels, cancelling events, accessing the world, or storing chat. */
 final class AlertMonitor extends AbstractAppender implements AutoCloseable {
     private static final Pattern FLY = Pattern.compile("^(?:\\[betterguard\\] )?(sb_bot_\\d+) flagged for fly\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern AFK = Pattern.compile("^Player (sb_bot_\\d+) went AFK\\b", Pattern.CASE_INSENSITIVE);
-    private final Set<String> flying = new HashSet<>(), afk = new HashSet<>();
-    private final Set<String> names = new HashSet<>(), everAfk = new HashSet<>();
+
+    enum BotRole {
+        WALKER,
+        STATIONARY,
+        UNKNOWN
+    }
+
+    enum AfkKind {
+        UNAVAILABLE,
+        NONE,
+        STATIONARY_ONLY,
+        WALKING_ONLY,
+        BOTH,
+        UNKNOWN_ROLE;
+
+        static AfkKind fromCountOnly(int count) {
+            return count < 0 ? UNAVAILABLE : (count == 0 ? NONE : UNKNOWN_ROLE);
+        }
+
+        static AfkKind classify(boolean available, Iterable<BotRole> observedRoles) {
+            if (!available) return UNAVAILABLE;
+            int walkers = 0, stationary = 0, unknown = 0;
+            for (BotRole role : observedRoles) {
+                if (role == BotRole.WALKER) walkers++;
+                else if (role == BotRole.STATIONARY) stationary++;
+                else unknown++;
+            }
+            if (walkers + stationary + unknown == 0) return NONE;
+            if (unknown > 0) return UNKNOWN_ROLE;
+            if (walkers > 0 && stationary > 0) return BOTH;
+            return walkers > 0 ? WALKING_ONLY : STATIONARY_ONLY;
+        }
+    }
+
+    private final Set<String> flying = new HashSet<>();
+    private final Map<String, BotRole> roles = new HashMap<>();
+    private final Map<String, BotRole> afk = new HashMap<>();
+    private final Map<String, BotRole> everAfk = new HashMap<>();
     private volatile boolean listening;
     private Logger root;
     private int flyCount;
@@ -36,8 +74,24 @@ final class AlertMonitor extends AbstractAppender implements AutoCloseable {
     }
 
     synchronized void begin(Set<String> names) {
-        this.names.clear();
-        this.names.addAll(names);
+        Map<String, BotRole> unknownRoles = new HashMap<>();
+        if (names != null) {
+            for (String name : names) {
+                if (name != null) unknownRoles.put(name, BotRole.UNKNOWN);
+            }
+        }
+        begin(unknownRoles);
+    }
+
+    synchronized void begin(Map<String, BotRole> botRoles) {
+        this.roles.clear();
+        if (botRoles != null) {
+            for (var entry : botRoles.entrySet()) {
+                if (entry.getKey() != null) {
+                    this.roles.put(entry.getKey(), entry.getValue() != null ? entry.getValue() : BotRole.UNKNOWN);
+                }
+            }
+        }
         listening = true;
         flyCount = 0;
         flying.clear();
@@ -45,7 +99,13 @@ final class AlertMonitor extends AbstractAppender implements AutoCloseable {
     }
 
     synchronized void track(String name) {
-        names.add(name);
+        track(name, BotRole.UNKNOWN);
+    }
+
+    synchronized void track(String name, BotRole role) {
+        if (name != null) {
+            roles.put(name, role != null ? role : BotRole.UNKNOWN);
+        }
     }
 
     synchronized Counts startHold() {
@@ -60,6 +120,10 @@ final class AlertMonitor extends AbstractAppender implements AutoCloseable {
         return essentials && root != null ? everAfk.size() : -1;
     }
 
+    synchronized AfkKind everAfkKind() {
+        return AfkKind.classify(essentials && root != null, everAfk.values());
+    }
+
     @Override public void append(LogEvent event) {
         String source = event.getLoggerName();
         if (source == null || !listening) return;
@@ -70,36 +134,66 @@ final class AlertMonitor extends AbstractAppender implements AutoCloseable {
     }
 
     synchronized void observe(String source, Level level, String message) {
-        if (guard && source.equalsIgnoreCase("betterguard") && level == Level.WARN) {
+        if (message == null) return;
+        if (guard && source != null && source.equalsIgnoreCase("betterguard") && level == Level.WARN) {
             var match = FLY.matcher(message);
-            if (match.find() && names.contains(match.group(1))) {
+            if (match.find() && roles.containsKey(match.group(1))) {
                 flyCount++;
                 flying.add(match.group(1));
             }
-        } else if (essentials && source.equals("com.zerog.neoessentials.chat.AfkManager") && level == Level.INFO) {
+        } else if (essentials && "com.zerog.neoessentials.chat.AfkManager".equals(source) && level == Level.INFO) {
             var match = AFK.matcher(message);
-            if (match.find() && names.contains(match.group(1))) {
-                afk.add(match.group(1));
-                everAfk.add(match.group(1));
+            if (match.find()) {
+                String botName = match.group(1);
+                BotRole role = roles.get(botName);
+                if (role != null) {
+                    afk.merge(botName, role, (prev, next) -> prev != BotRole.UNKNOWN ? prev : next);
+                    everAfk.merge(botName, role, (prev, next) -> prev != BotRole.UNKNOWN ? prev : next);
+                }
             }
         }
     }
 
-    record Counts(int flyEvents, int flyBots, int afkBots) {}
+    record Counts(int flyEvents, int flyBots, int afkBots, AfkKind afkKind) {
+        Counts {
+            if (afkKind == null) {
+                afkKind = AfkKind.fromCountOnly(afkBots);
+            }
+        }
+
+        Counts(int flyEvents, int flyBots, int afkBots) {
+            this(flyEvents, flyBots, afkBots, AfkKind.fromCountOnly(afkBots));
+        }
+    }
 
     synchronized Counts end() {
         listening = false;
-        names.clear();
-        return counts();
+        Counts snapshot = counts();
+        roles.clear();
+        flyCount = 0;
+        flying.clear();
+        afk.clear();
+        return snapshot;
+    }
+
+    synchronized void resetRun() {
+        end();
+        everAfk.clear();
     }
 
     private Counts counts() {
-        return new Counts(guard && root != null ? flyCount : -1, guard && root != null ? flying.size() : -1,
-            essentials && root != null ? afk.size() : -1);
+        boolean guardAvail = guard && root != null;
+        boolean afkAvail = essentials && root != null;
+        return new Counts(
+            guardAvail ? flyCount : -1,
+            guardAvail ? flying.size() : -1,
+            afkAvail ? afk.size() : -1,
+            AfkKind.classify(afkAvail, afk.values())
+        );
     }
 
     @Override public void close() {
-        end();
+        resetRun();
         if (root != null) root.removeAppender(this);
         root = null;
         stop();

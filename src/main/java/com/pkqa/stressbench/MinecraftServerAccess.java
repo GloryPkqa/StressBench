@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 final class MinecraftServerAccess implements ServerAccess {
@@ -170,6 +171,15 @@ final class MinecraftServerAccess implements ServerAccess {
     }
 
     @Override public Set<String> trackedBotNames() { return trackedBots.keySet(); }
+    @Override
+    public Map<String, AlertMonitor.BotRole> trackedBotRoles() {
+        Map<String, AlertMonitor.BotRole> map = new LinkedHashMap<>();
+        for (var entry : trackedBots.entrySet()) {
+            map.put(entry.getKey(), entry.getValue().route.walking()
+                ? AlertMonitor.BotRole.WALKER : AlertMonitor.BotRole.STATIONARY);
+        }
+        return map;
+    }
     @Override public int trackedBotCount() { return trackedBots.size(); }
 
     private boolean isOwnedBot(ServerPlayer player) {
@@ -179,12 +189,29 @@ final class MinecraftServerAccess implements ServerAccess {
     }
 
     @Override public int otherOnlineCount() {
-        // Called on each placement tick. Avoid the world/entity scan in captureLiveSnapshot.
-        int others = 0;
+        return capturePopulation().otherOnline();
+    }
+
+    @Override
+    public PopulationSnapshot capturePopulation() {
+        int activeBots = 0, externalFakes = 0, realPlayers = 0;
         for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-            if (!isOwnedBot(p)) others++;
+            if (p instanceof EntityPlayerMPFake) {
+                if (isOwnedBot(p)) activeBots++;
+                else externalFakes++;
+            } else {
+                realPlayers++;
+            }
         }
-        return others;
+        return new PopulationSnapshot(activeBots, externalFakes, realPlayers);
+    }
+
+    @Override
+    public MemorySnapshot captureMemory() {
+        long used = memoryBean.getHeapMemoryUsage().getUsed();
+        long max = memoryBean.getHeapMemoryUsage().getMax();
+        if (max <= 0) max = Runtime.getRuntime().maxMemory();
+        return new MemorySnapshot(used / (1024L * 1024L), max / (1024L * 1024L));
     }
 
     @Override
@@ -221,6 +248,18 @@ final class MinecraftServerAccess implements ServerAccess {
         int index,
         Scenario mode,
         Consumer<String> onBotPlaced,
+        Runnable onTicketRequested
+    ) {
+        return requestBotSlot(index, mode,
+            (name, role) -> { if (onBotPlaced != null) onBotPlaced.accept(name); },
+            onTicketRequested);
+    }
+
+    @Override
+    public PlacementQueue.Slot requestBotSlot(
+        int index,
+        Scenario mode,
+        BiConsumer<String, AlertMonitor.BotRole> onBotPlaced,
         Runnable onTicketRequested
     ) {
         String name = StressBenchEngine.BOT_PREFIX + index;
@@ -265,7 +304,7 @@ final class MinecraftServerAccess implements ServerAccess {
         Scenario.Route route,
         String name,
         BlockPos pos,
-        Consumer<String> onBotPlaced
+        BiConsumer<String, AlertMonitor.BotRole> onBotPlaced
     ) {
         EntityPlayerMPFake created = null;
         try {
@@ -285,9 +324,11 @@ final class MinecraftServerAccess implements ServerAccess {
             bot.teleportTo(overworld, x, y, z, yaw, 0.0f);
             bot.setHealth(20.0f);
             bot.gameMode.changeGameModeForPlayer(GameType.SURVIVAL);
-            trackedBots.put(name, new GroundBot(bot, route));
+            GroundBot registered = new GroundBot(bot, route);
+            trackedBots.put(name, registered);
             if (onBotPlaced != null) {
-                onBotPlaced.accept(name);
+                onBotPlaced.accept(name, registered.route.walking()
+                    ? AlertMonitor.BotRole.WALKER : AlertMonitor.BotRole.STATIONARY);
             }
         } catch (RuntimeException | LinkageError e) {
             if (created != null) removeOwnedBot(name, created);
@@ -325,15 +366,7 @@ final class MinecraftServerAccess implements ServerAccess {
 
     @Override
     public LiveSnapshot captureLiveSnapshot(double procCpuPct, double sysCpuPct) {
-        int activeBots = 0, externalFakes = 0, realPlayers = 0;
-        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-            if (p instanceof EntityPlayerMPFake) {
-                if (isOwnedBot(p)) activeBots++;
-                else externalFakes++;
-            } else {
-                realPlayers++;
-            }
-        }
+        PopulationSnapshot pop = capturePopulation();
 
         int chunksTotal = 0, chunksOverworld = 0, chunksOther = 0;
         int entitiesTotal = 0, monsters = 0, mobs = 0, items = 0;
@@ -351,17 +384,13 @@ final class MinecraftServerAccess implements ServerAccess {
             }
         }
 
-        long used = memoryBean.getHeapMemoryUsage().getUsed();
-        long max = memoryBean.getHeapMemoryUsage().getMax();
-        if (max <= 0) max = Runtime.getRuntime().maxMemory();
-        long heapUsedMB = used / (1024L * 1024L);
-        long heapMaxMB = max / (1024L * 1024L);
+        MemorySnapshot mem = captureMemory();
 
         return new LiveSnapshot(
-            activeBots, externalFakes, realPlayers,
+            pop.activeBots(), pop.externalFakes(), pop.realPlayers(),
             chunksTotal, chunksOverworld, chunksOther,
             entitiesTotal, monsters, mobs, items,
-            heapUsedMB, heapMaxMB,
+            mem.heapUsedMB(), mem.heapMaxMB(),
             procCpuPct, sysCpuPct
         );
     }

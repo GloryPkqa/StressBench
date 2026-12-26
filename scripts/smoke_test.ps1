@@ -348,15 +348,48 @@ custom_confirm_timeout_seconds = 0
         $mark = Current-Mark
         Send-TestCommand 'stresstest lang en_us'
         Assert-TestLog 'Language switched to English' $mark 15 | Out-Null
-        Send-TestCommand 'stresstest name smoke-en-v120'
-        Assert-TestLog 'Test run name set to: smoke-en-v120' $mark 15 | Out-Null
+        Send-TestCommand 'stresstest name smoke-en-v121'
+        Assert-TestLog 'Test run name set to: smoke-en-v121' $mark 15 | Out-Null
         Send-TestCommand 'stresstest'
-        Assert-TestLog 'StressBench 1\.2\.0 Console Menu' $mark 15 | Out-Null
+        Assert-TestLog 'StressBench 1\.2\.1 Console Menu' $mark 15 | Out-Null
         Send-TestCommand 'stresstest start 1 1 1 5 3'
         Assert-TestLog 'StressBench Benchmark Finished' $mark 60 | Out-Null
         Send-TestCommand 'stresstest lang zh_cn'
         Assert-TestLog '语言已切换为 简体中文' $mark 15 | Out-Null
         Write-Host '[PASS] 17. Naming, last/history/compare, path security, and English bilingual run OK' -ForegroundColor Green
+
+        # --- StressBench 1.2.1 Regression Cases ---
+
+        # 18. 1.2.1: Speed-adjusted 40 TPS uncapped, cross-phase 5s emergency guard, orphan HTML skip & report pagination
+        $mark = Current-Mark
+        Send-TestCommand 'stresstest mode cluster'
+        Send-TestCommand 'tick rate 40'
+        Send-TestCommand 'stresstest start 1 1 1 6 3'
+        Assert-TestLog '调速实验' $mark 45 | Out-Null
+        Assert-TestLog 'StressBench 压测完成' $mark 30 | Out-Null
+        Send-TestCommand 'tick rate 20'
+
+        # Cross-phase rolling 5s emergency guard: tick rate 5 from start across warmup (3s) -> hold
+        $mark = Current-Mark
+        Send-TestCommand 'tick rate 5'
+        Send-TestCommand 'stresstest start 1 1 1 30 3'
+        Assert-TestLog '阶段触发紧急熔断.*已清理 1 个假人' $mark 25 | Out-Null
+        Send-TestCommand 'tick rate 20'
+
+        # Orphan HTML must be skipped by last/history/compare, and report <id> 1 works
+        $orphanHtml = Join-Path $reportDir 'stress_report_20990101_000001_000.html'
+        [System.IO.File]::WriteAllText($orphanHtml, '<html><body>orphan</body></html>', [System.Text.UTF8Encoding]::new($false))
+        $latestValidMeta = Get-ChildItem -LiteralPath $reportDir -Filter 'stress_meta_*.json' | Sort-Object Name -Descending | Select-Object -First 1
+        $latestValidId = [regex]::Match($latestValidMeta.Name, 'stress_meta_(.+)\.json').Groups[1].Value
+        $mark = Current-Mark
+        Send-TestCommand 'stresstest last'
+        Assert-TestLog ([regex]::Escape($latestValidId)) $mark 15 | Out-Null
+        Assert-TestLog '已跳过 1 条损坏/孤立记录' $mark 15 | Out-Null
+        $mark = Current-Mark
+        Send-TestCommand "stresstest report $latestValidId 1"
+        Assert-TestLog "报告 $([regex]::Escape($latestValidId))" $mark 15 | Out-Null
+        Remove-Item -LiteralPath $orphanHtml -Force
+        Write-Host '[PASS] 18. 1.2.1 speed-adjusted 40 TPS, cross-phase 5s guard, orphan HTML skip, and report paging OK' -ForegroundColor Green
     }
 
     if ($ClusterMax -gt 0) {
@@ -387,7 +420,7 @@ custom_confirm_timeout_seconds = 0
     $htmls = @(Get-ChildItem -LiteralPath $reportDir -Filter 'stress_report_*.html' | Sort-Object Name)
     $metas = @(Get-ChildItem -LiteralPath $reportDir -Filter 'stress_meta_*.json' | Sort-Object Name)
     $expected = 3
-    if ($Extended) { $expected += 9 } # 6,7,8,9 (4) + 11,12,14,16,17 (5) = 9 extended runs => 12 total
+    if ($Extended) { $expected += 11 } # 6,7,8,9 (4) + 11,12,14,16,17 (5) + 18a/18b (2) = 11 extended runs => 14 total
     if ($ClusterMax -gt 0) { $expected++ }
     if ($tables.Count -ne $expected -or $reports.Count -ne $expected -or $htmls.Count -ne $expected -or $metas.Count -ne $expected) {
         throw "应生成 $expected 组 CSV/MD/HTML/Meta 报告，实际 CSV=$($tables.Count) MD=$($reports.Count) HTML=$($htmls.Count) META=$($metas.Count)。"
@@ -400,7 +433,7 @@ custom_confirm_timeout_seconds = 0
         $htmlText = Get-Content -LiteralPath $htmls[$k].FullName -Raw -Encoding UTF8
         if ($htmlText -match 'https?://') { throw "HTML 包含外部 URL: $($htmls[$k].Name)" }
         $metaText = Get-Content -LiteralPath $metas[$k].FullName -Raw -Encoding UTF8
-        if (!$metaText.Contains('"schemaVersion": "1.2.0"')) { throw "Meta 缺少 schemaVersion 1.2.0: $($metas[$k].Name)" }
+        if (!$metaText.Contains('"schemaVersion": "1.2.1"')) { throw "Meta 缺少 schemaVersion 1.2.1: $($metas[$k].Name)" }
     }
 
     foreach ($i in 0..2) {
@@ -428,6 +461,9 @@ custom_confirm_timeout_seconds = 0
         $pauseEmergMd = Get-Content -LiteralPath $reports[10].FullName -Raw -Encoding UTF8
         $enMd = Get-Content -LiteralPath $reports[11].FullName -Raw -Encoding UTF8
         $enHtml = Get-Content -LiteralPath $htmls[11].FullName -Raw -Encoding UTF8
+        $speed40Rows = @(Import-Csv -LiteralPath $tables[12].FullName -Encoding UTF8)
+        $speed40Meta = Get-Content -LiteralPath $metas[12].FullName -Raw -Encoding UTF8
+        $crossPhaseMeta = Get-Content -LiteralPath $metas[13].FullName -Raw -Encoding UTF8
 
         if ($cancel.Count -ne 0 -or !(Get-Content $reports[3].FullName -Raw -Encoding UTF8).Contains('中断') -or
             $resume.Count -ne 2 -or $resume[1].'实际假人数' -ne '4' -or
@@ -439,8 +475,13 @@ custom_confirm_timeout_seconds = 0
             $idleDef.Count -ne 1 -or $idleDef[0].'测试模式' -ne 'idle' -or
             $partialStop.Count -ne 1 -or $partialStop[0].'完整采样' -ne 'false' -or $partialStop[0].'本轮评级' -ne '采样未完成' -or
             !$pauseEmergMd.Contains('过载暂停等待确认阶段触发紧急熔断') -or
-            !$enMd.Contains('Server Stress Report') -or !$enMd.Contains('smoke-en-v120') -or !$enHtml.Contains('<html lang="en">')) {
+            !$enMd.Contains('Server Stress Report') -or !$enMd.Contains('smoke-en-v121') -or !$enHtml.Contains('<html lang="en">')) {
             throw 'StressBench 1.2.0 新增扩展报告 (Cases 11-17) 不符合预期。'
+        }
+        if ($speed40Rows.Count -ne 1 -or [double]$speed40Rows[0].'平均TPS' -le 25.0 -or
+            !$speed40Meta.Contains('"speedAdjusted": true') -or !$speed40Meta.Contains('"verifiedOptimalBots": 0') -or
+            !$crossPhaseMeta.Contains('"stopKind": "EMERGENCY_GUARD"')) {
+            throw 'StressBench 1.2.1 扩展报告 (Case 18) 不符合预期。'
         }
     }
     if ($ClusterMax -gt 0) {

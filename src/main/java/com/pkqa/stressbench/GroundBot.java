@@ -9,6 +9,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
@@ -17,9 +19,9 @@ final class GroundBot {
     final EntityPlayerMPFake player;
     final Scenario.Route route;
     private final EntityPlayerActionPack input;
-    private double startX, startZ, previousX, previousZ;
-    private int turns;
-    private float heading;
+    private double startX, startZ;
+    private final WalkingGuide guide;
+    private final WalkingGuide.Terrain terrain = this::stepHeight;
     private boolean walking;
 
     GroundBot(EntityPlayerMPFake player, Scenario.Route route) {
@@ -28,9 +30,7 @@ final class GroundBot {
         input = ((ServerPlayerInterface) player).getActionPack();
         player.setNoGravity(false);
         player.getAbilities().flying = false;
-        previousX = player.getX();
-        previousZ = player.getZ();
-        heading = route.yaw();
+        guide = new WalkingGuide(route.yaw(), route.phase());
         pause();
         protect();
     }
@@ -71,6 +71,7 @@ final class GroundBot {
     }
 
     void pause() {
+        guide.pause();
         input.stopMovement();
         player.zza = player.xxa = 0;
         player.setJumping(false);
@@ -84,19 +85,40 @@ final class GroundBot {
             player.setJumping(player.isInWater());
             return;
         }
-        if (tick % 20 == route.phase()) {
-            if (walking && Math.hypot(player.getX() - previousX, player.getZ() - previousZ) < 0.8) {
-                turns++;
-                heading = route.yaw() + (turns % 2 == 0 ? 1 : -1) * (45 + (turns % 3) * 35);
-            } else {
-                heading = route.yaw();
-            }
-            input.look(heading, 0).setForward(1.0f);
-            previousX = player.getX();
-            previousZ = player.getZ();
-            walking = true;
+        if ((tick + route.phase()) % 5 == 0) {
+            walking = guide.update(player.getX(), player.getBlockY(), player.getZ(), terrain);
+            if (walking) input.look(guide.heading(), 0).setForward(1.0f);
+            else input.stopMovement();
         }
         player.setJumping(player.isInWater() || (walking && player.horizontalCollision));
+    }
+
+    // Consult loaded chunks only. Probe three blocks ahead for walls, cliffs and headroom.
+    // Collision shapes here are conservative hints. Vanilla movement still handles collisions.
+    private int stepHeight(int x, int y, int z) {
+        ServerLevel level = player.serverLevel();
+        LevelChunk chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+        if (chunk == null) return WalkingGuide.BLOCKED;
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(x, y, z);
+        if (!level.getWorldBorder().isWithinBounds(pos)) return WalkingGuide.BLOCKED;
+        int open = 0;
+        for (int h = y + 2; h >= y - 2; h--) {
+            pos.setY(h);
+            var block = chunk.getBlockState(pos);
+            if (block.is(Blocks.POWDER_SNOW) || block.is(Blocks.FIRE) || block.is(Blocks.MAGMA_BLOCK)
+                    || block.is(Blocks.CACTUS) || block.getFluidState().is(FluidTags.LAVA)) return WalkingGuide.BLOCKED;
+            if (block.getFluidState().is(FluidTags.WATER)) {
+                return open >= 2 ? h + 1 : WalkingGuide.BLOCKED;
+            }
+            if (block.getCollisionShape(EmptyBlockGetter.INSTANCE, pos).isEmpty()) {
+                open++;
+            } else if (open >= 2) {
+                return h + 1;
+            } else {
+                open = 0;
+            }
+        }
+        return WalkingGuide.BLOCKED;
     }
 
     private void protect() {

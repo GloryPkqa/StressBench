@@ -541,7 +541,7 @@ public class StressBenchConfig {
 
     public static String defaultTemplate() {
         return String.join("\n",
-            "# StressBench 1.2.0 压测服务端配置文件 (config/stressbench.toml)",
+            "# StressBench " + TierMetrics.MOD_VERSION + " 压测服务端配置文件 (config/stressbench.toml)",
             "# 修改后无需重启，执行 /stresstest reload（或直接发起新测试）会完整校验后再生效",
             "# 配置出错时会明确指出行号、键和建议拼法，保留上次有效配置并阻止按有问题的配置启动",
             "",

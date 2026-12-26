@@ -31,14 +31,21 @@ record TierSummary(
     boolean hasSevereSpike,
     boolean hasWindowDrop,
     boolean hasTailPressure,
+    boolean speedAdjusted,
     boolean repeatVerified,
     String quality
 ) {
     static List<TierSummary> summarize(List<TierMetrics> samples, int repeats) {
-        return summarize(samples, repeats, StressBenchI18n.Lang.ZH_CN);
+        return summarize(samples, repeats, StressBenchI18n.Lang.ZH_CN, false);
     }
 
     static List<TierSummary> summarize(List<TierMetrics> samples, int repeats, StressBenchI18n.Lang lang) {
+        return summarize(samples, repeats, lang, false);
+    }
+
+    static List<TierSummary> summarize(
+        List<TierMetrics> samples, int repeats, StressBenchI18n.Lang lang, boolean runSpeedAdjusted
+    ) {
         Map<Integer, List<TierMetrics>> groups = new LinkedHashMap<>();
         for (var sample : samples) {
             groups.computeIfAbsent(sample.tierIndex, k -> new ArrayList<>()).add(sample);
@@ -52,6 +59,7 @@ record TierSummary(
             boolean anyTruncated = false;
             boolean mixedLoad = false;
             boolean shortTest = false;
+            boolean tierSpeedAdjusted = runSpeedAdjusted;
             var worst = TierMetrics.Grade.OPTIMAL;
 
             double min5s = Double.NaN;
@@ -67,11 +75,12 @@ record TierSummary(
                 var t = group.get(i);
                 Trial a = t.trial;
                 if (!a.complete()) anyTruncated = true;
+                if (t.isSpeedAdjusted()) tierSpeedAdjusted = true;
                 valid &= a.complete() && a.round() == i + 1 && t.sampleTicks > 0
                     && first.targetBots == t.targetBots && t.activeBots == t.targetBots
                     && a.minimumBots() == t.targetBots && !a.stationaryRun();
                 mixedLoad |= a.contaminated() || a.moved() < a.walkers() || t.realPlayers > 0;
-                shortTest |= t.durationSec < 30.0;
+                if (a.complete() && t.durationSec < 30.0) shortTest = true;
                 minDur = Math.min(minDur, t.durationSec);
 
                 if (Double.isFinite(t.tpsMin5s)) {
@@ -94,8 +103,10 @@ record TierSummary(
 
             boolean unstable = (p95.getAverage() > 0 && (p95.getMax() - p95.getMin() > 0.15 * p95.getAverage()))
                 || (tps.getMax() - tps.getMin() > 1.0);
-            boolean insufficientRepeats = group.size() < 3;
+            boolean insufficientRepeats = repeats < 3;
+            int unrunRounds = Math.max(0, repeats - group.size());
             boolean repeatVerified = valid
+                && !tierSpeedAdjusted
                 && !insufficientRepeats
                 && !shortTest
                 && !mixedLoad
@@ -104,8 +115,8 @@ record TierSummary(
                 && !windowDrop;
 
             String quality = buildQualityText(
-                lang, valid, anyTruncated, mixedLoad, unstable, shortTest, insufficientRepeats,
-                severeSpike, windowDrop, tailPressure, maxTick, min5s, minDur, group.size()
+                lang, valid, anyTruncated, tierSpeedAdjusted, mixedLoad, unstable, shortTest, insufficientRepeats,
+                severeSpike, windowDrop, tailPressure, maxTick, min5s, minDur, group.size(), unrunRounds
             );
 
             results.add(new TierSummary(
@@ -113,7 +124,7 @@ record TierSummary(
                 p95.getMin(), p95.getMax(), tps.getMin(), tps.getMax(),
                 min5s, maxP99, maxTick, maxOver50, Double.isFinite(minDur) ? minDur : 0.0,
                 anyTruncated, mixedLoad, unstable, shortTest, insufficientRepeats,
-                severeSpike, windowDrop, tailPressure, repeatVerified, quality
+                severeSpike, windowDrop, tailPressure, tierSpeedAdjusted, repeatVerified, quality
             ));
         }
         return results;
@@ -123,6 +134,7 @@ record TierSummary(
         StressBenchI18n.Lang lang,
         boolean valid,
         boolean anyTruncated,
+        boolean speedAdjusted,
         boolean mixedLoad,
         boolean unstable,
         boolean shortTest,
@@ -135,12 +147,44 @@ record TierSummary(
         double minDur,
         int rounds
     ) {
+        return buildQualityText(
+            lang, valid, anyTruncated, speedAdjusted, mixedLoad, unstable, shortTest, insufficientRepeats,
+            severeSpike, windowDrop, tailPressure, maxTick, min5s, minDur, rounds, 0
+        );
+    }
+
+    static String buildQualityText(
+        StressBenchI18n.Lang lang,
+        boolean valid,
+        boolean anyTruncated,
+        boolean speedAdjusted,
+        boolean mixedLoad,
+        boolean unstable,
+        boolean shortTest,
+        boolean insufficientRepeats,
+        boolean severeSpike,
+        boolean windowDrop,
+        boolean tailPressure,
+        double maxTick,
+        double min5s,
+        double minDur,
+        int rounds,
+        int unrunRounds
+    ) {
         boolean en = (lang == StressBenchI18n.Lang.EN_US);
         var flags = new ArrayList<String>();
+        if (speedAdjusted) {
+            flags.add(en ? "Speed-adjusted (non-20 TPS)" : "调速实验(非20 TPS)");
+        }
         if (!valid) {
             flags.add(anyTruncated
                 ? (en ? "Truncated / Excluded" : "采样未完成(无效档)")
                 : (en ? "Invalid or incomplete" : "无效或未完成"));
+            if (unrunRounds > 0 && !insufficientRepeats) {
+                flags.add(en
+                    ? (unrunRounds + " planned round(s) unexecuted")
+                    : ("余" + unrunRounds + "轮未执行"));
+            }
         }
         if (severeSpike) {
             flags.add(en
@@ -177,6 +221,9 @@ record TierSummary(
             return anyTruncated
                 ? StressBenchI18n.pick(lang, "采样未完成(不计入)", "Incomplete (Excluded)")
                 : StressBenchI18n.pick(lang, "不计入", "Excluded");
+        }
+        if (speedAdjusted) {
+            return StressBenchI18n.pick(lang, "调速实验(非标准评级)", "Speed-Adjusted (Non-Standard)");
         }
         boolean stutterRisk = hasSevereSpike || hasWindowDrop;
         return switch (worst) {

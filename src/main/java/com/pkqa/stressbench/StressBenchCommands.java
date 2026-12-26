@@ -144,23 +144,40 @@ public class StressBenchCommands {
                             ctx.getSource(), StringArgumentType.getString(ctx, "label")))))
                 .then(Commands.literal("last")
                     .executes(ctx -> StressBenchMod.CONTROLLER.lastReport(ctx.getSource())))
+                .then(Commands.literal("report")
+                    .then(Commands.argument("runId", StringArgumentType.string())
+                        .suggests(RUN_ID_SUGGESTIONS)
+                        .executes(ctx -> StressBenchMod.CONTROLLER.reportDetail(
+                            ctx.getSource(), StringArgumentType.getString(ctx, "runId"), 1))
+                        .then(Commands.argument("page", IntegerArgumentType.integer(1, 1000))
+                            .executes(ctx -> StressBenchMod.CONTROLLER.reportDetail(
+                                ctx.getSource(),
+                                StringArgumentType.getString(ctx, "runId"),
+                                IntegerArgumentType.getInteger(ctx, "page"))))))
                 .then(Commands.literal("history")
                     .executes(ctx -> StressBenchMod.CONTROLLER.history(ctx.getSource(), 10))
                     .then(Commands.argument("limit", IntegerArgumentType.integer(1, 30))
                         .executes(ctx -> StressBenchMod.CONTROLLER.history(
                             ctx.getSource(), IntegerArgumentType.getInteger(ctx, "limit")))))
                 .then(Commands.literal("compare")
-                    .executes(ctx -> StressBenchMod.CONTROLLER.compare(ctx.getSource(), null, null))
+                    .executes(ctx -> StressBenchMod.CONTROLLER.compare(ctx.getSource(), null, null, null))
                     .then(Commands.argument("baseId", StringArgumentType.string())
                         .suggests(RUN_ID_SUGGESTIONS)
                         .executes(ctx -> StressBenchMod.CONTROLLER.compare(
-                            ctx.getSource(), StringArgumentType.getString(ctx, "baseId"), null))
+                            ctx.getSource(), StringArgumentType.getString(ctx, "baseId"), null, null))
                         .then(Commands.argument("candidateId", StringArgumentType.string())
                             .suggests(RUN_ID_SUGGESTIONS)
                             .executes(ctx -> StressBenchMod.CONTROLLER.compare(
                                 ctx.getSource(),
                                 StringArgumentType.getString(ctx, "baseId"),
-                                StringArgumentType.getString(ctx, "candidateId"))))))
+                                StringArgumentType.getString(ctx, "candidateId"),
+                                null))
+                            .then(Commands.argument("page", IntegerArgumentType.integer(1, 1000))
+                                .executes(ctx -> StressBenchMod.CONTROLLER.compare(
+                                    ctx.getSource(),
+                                    StringArgumentType.getString(ctx, "baseId"),
+                                    StringArgumentType.getString(ctx, "candidateId"),
+                                    IntegerArgumentType.getInteger(ctx, "page")))))))
         );
     }
 

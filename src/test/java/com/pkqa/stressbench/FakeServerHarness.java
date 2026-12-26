@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -29,9 +30,20 @@ final class FakeServerHarness implements ServerAccess {
     boolean instantChunks = true;
     int ticketsRequestedTotal = 0;
     int activeTickets = 0;
+    int fullSnapshotCalls = 0;
+    long heapUsedMB = 512;
+    long heapMaxMB = 4096;
+    long captureMemoryUsedOverride = Long.MIN_VALUE;
+    long captureMemoryMaxOverride = Long.MIN_VALUE;
+    boolean betterGuardLoaded = false;
+    boolean neoEssentialsLoaded = false;
+    boolean scenarioAwareMotion = false;
+    final Map<String, Double> botDisplacementOverrides = new LinkedHashMap<>();
+    final Map<String, AlertMonitor.BotRole> customRoleOverrides = new LinkedHashMap<>();
     final List<String> logs = new ArrayList<>();
 
     private final Set<String> activeBots = new LinkedHashSet<>();
+    private final Map<String, AlertMonitor.BotRole> activeBotRoles = new LinkedHashMap<>();
     private final Map<UUID, FakePlayer> players = new LinkedHashMap<>();
 
     static final class FakePlayer implements OnlineRecipient {
@@ -125,6 +137,19 @@ final class FakeServerHarness implements ServerAccess {
         return p;
     }
 
+    void removePlayer(UUID uuid) {
+        players.remove(uuid);
+    }
+
+    void dropBotTemporarily(String name) {
+        activeBots.remove(name);
+    }
+
+    void restoreBot(String name) {
+        activeBots.add(name);
+        activeBotRoles.putIfAbsent(name, AlertMonitor.BotRole.WALKER);
+    }
+
     FakeCaller playerCaller(FakePlayer player) {
         return new FakeCaller(this, player.name, player.uuid, false, player.admin) {
             @Override public boolean hasAdminPermission() { return player.admin; }
@@ -178,7 +203,12 @@ final class FakeServerHarness implements ServerAccess {
     @Override public int simulationDistance() { return simulationDistance; }
     @Override public int tickCount() { return tickCount; }
     @Override public float targetTickRate() { return targetTickRate; }
-    @Override public boolean isModLoaded(String modId) { return false; }
+    @Override
+    public boolean isModLoaded(String modId) {
+        if ("betterguard".equalsIgnoreCase(modId)) return betterGuardLoaded;
+        if ("neoessentials".equalsIgnoreCase(modId)) return neoEssentialsLoaded;
+        return false;
+    }
     @Override public String loaderVersion() { return "21.1.268"; }
     @Override public String bedsheetVersion() { return "0.2.1"; }
     @Override public int loadedModCount() { return 2; }
@@ -190,16 +220,49 @@ final class FakeServerHarness implements ServerAccess {
     @Override public void logError(String msg, Throwable error) { logs.add("ERROR: " + strip(msg)); }
 
     @Override public Set<String> trackedBotNames() { return activeBots; }
+    @Override
+    public Map<String, AlertMonitor.BotRole> trackedBotRoles() {
+        Map<String, AlertMonitor.BotRole> map = new LinkedHashMap<>();
+        for (String name : activeBots) {
+            map.put(name, activeBotRoles.getOrDefault(name, AlertMonitor.BotRole.WALKER));
+        }
+        return map;
+    }
     @Override public int trackedBotCount() { return activeBots.size(); }
-    @Override public int otherOnlineCount() { return players.size() + externalFakes; }
+    @Override public int otherOnlineCount() { return capturePopulation().otherOnline(); }
+
+    @Override
+    public PopulationSnapshot capturePopulation() {
+        return new PopulationSnapshot(activeBots.size(), externalFakes, players.size());
+    }
+
+    @Override
+    public MemorySnapshot captureMemory() {
+        long used = captureMemoryUsedOverride != Long.MIN_VALUE ? captureMemoryUsedOverride : heapUsedMB;
+        long max = captureMemoryMaxOverride != Long.MIN_VALUE ? captureMemoryMaxOverride : heapMaxMB;
+        return new MemorySnapshot(used, max);
+    }
     @Override public void tickBots(int tickCount, boolean paused) {}
     @Override public void pauseBots() {}
     @Override public void beginBotSample() {}
 
     @Override
     public BotMotionSummary measureBotMotion() {
-        int walkers = activeBots.size();
-        return new BotMotionSummary(walkers, walkers, walkers * 12.5);
+        if (!scenarioAwareMotion && botDisplacementOverrides.isEmpty()) {
+            int n = activeBots.size();
+            return new BotMotionSummary(n, n, n * 12.5);
+        }
+        int walkers = 0, moved = 0;
+        double total = 0.0;
+        for (String name : activeBots) {
+            AlertMonitor.BotRole role = activeBotRoles.getOrDefault(name, AlertMonitor.BotRole.WALKER);
+            if (role == AlertMonitor.BotRole.STATIONARY) continue;
+            walkers++;
+            double disp = botDisplacementOverrides.getOrDefault(name, 12.5);
+            total += disp;
+            if (disp >= 1.0) moved++;
+        }
+        return new BotMotionSummary(walkers, moved, total);
     }
 
     @Override
@@ -209,17 +272,33 @@ final class FakeServerHarness implements ServerAccess {
         Consumer<String> onBotPlaced,
         Runnable onTicketRequested
     ) {
+        return requestBotSlot(index, mode,
+            (name, role) -> { if (onBotPlaced != null) onBotPlaced.accept(name); },
+            onTicketRequested);
+    }
+
+    @Override
+    public PlacementQueue.Slot requestBotSlot(
+        int index,
+        Scenario mode,
+        BiConsumer<String, AlertMonitor.BotRole> onBotPlaced,
+        Runnable onTicketRequested
+    ) {
         if (onTicketRequested != null) onTicketRequested.run();
         ticketsRequestedTotal++;
         activeTickets++;
         String botName = StressBenchEngine.BOT_PREFIX + index;
+        AlertMonitor.BotRole computedRole = mode.route(index, overworldSpawnX(), overworldSpawnZ()).walking()
+            ? AlertMonitor.BotRole.WALKER : AlertMonitor.BotRole.STATIONARY;
+        AlertMonitor.BotRole role = customRoleOverrides.getOrDefault(botName, computedRole);
         return new PlacementQueue.Slot() {
             boolean closed = false;
             @Override
             public boolean tryPlace() {
                 if (!instantChunks) return false;
                 activeBots.add(botName);
-                if (onBotPlaced != null) onBotPlaced.accept(botName);
+                activeBotRoles.put(botName, role);
+                if (onBotPlaced != null) onBotPlaced.accept(botName, role);
                 return true;
             }
             @Override
@@ -236,16 +315,18 @@ final class FakeServerHarness implements ServerAccess {
     public int killAllBots() {
         int n = activeBots.size();
         activeBots.clear();
+        activeBotRoles.clear();
         return n;
     }
 
     @Override
     public LiveSnapshot captureLiveSnapshot(double procCpuPct, double sysCpuPct) {
+        fullSnapshotCalls++;
         return new LiveSnapshot(
             activeBots.size(), externalFakes, players.size(),
             400 + activeBots.size() * 20, 400 + activeBots.size() * 20, 0,
             50 + activeBots.size() * 2, 10, 30, 5,
-            512, 4096,
+            heapUsedMB, heapMaxMB,
             15.0, 25.0
         );
     }

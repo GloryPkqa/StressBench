@@ -26,7 +26,7 @@ public class StressBenchMod {
         NeoForge.EVENT_BUS.addListener(this::onServerTickPre);
         NeoForge.EVENT_BUS.addListener(this::onServerTickPost);
         NeoForge.EVENT_BUS.addListener(this::onServerStopping);
-        LOGGER.info("[StressBench] 1.2.0 已加载（纯服务端压测 Mod，默认静默待命，配置文件: config/stressbench.toml，进服后使用 /stresstest 打开菜单）");
+        LOGGER.info("[StressBench] {} 已加载（纯服务端压测 Mod，默认静默待命，配置文件: config/stressbench.toml，进服后使用 /stresstest 打开菜单）", TierMetrics.MOD_VERSION);
     }
 
     private void onRegisterCommands(RegisterCommandsEvent event) {

@@ -78,9 +78,15 @@ public class StressBenchController {
     public int cleanupCommand(CommandSourceStack source) { return engine.cleanupCommand(callerFor(source)); }
     public int printStatus(CommandSourceStack source) { return engine.printStatus(callerFor(source)); }
     public int lastReport(CommandSourceStack source) { return engine.lastReportCommand(callerFor(source)); }
+    public int reportDetail(CommandSourceStack source, String runId, int page) {
+        return engine.reportDetailCommand(callerFor(source), runId, page);
+    }
     public int history(CommandSourceStack source, int limit) { return engine.historyCommand(callerFor(source), limit); }
     public int compare(CommandSourceStack source, String baseId, String candId) {
-        return engine.compareCommand(callerFor(source), baseId, candId);
+        return engine.compareCommand(callerFor(source), baseId, candId, null);
+    }
+    public int compare(CommandSourceStack source, String baseId, String candId, Integer page) {
+        return engine.compareCommand(callerFor(source), baseId, candId, page);
     }
     public int killAllBots(MinecraftServer server) { return accessFor(server).killAllBots(); }
 

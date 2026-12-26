@@ -71,12 +71,20 @@ class PlacementQueueTest {
     }
 
     @Test void guardChecksCompleteWindowsAndDoesNotCarryOverBetweenPhases() {
+        // Updated in 1.2.1: LoadGuard now uses a continuous rolling 5s sliding window across phases
+        // and only resets on explicit reset() (new run).
         var guard = new LoadGuard();
         guard.reset(0);
         for (int i=1; i<=99; i++) assertFalse(guard.record(i * 50_000_000L, 12));
         assertFalse(guard.record(5_000_000_000L, 180));
-        for (int i=1; i<=24; i++) assertFalse(guard.record(5_000_000_000L + i * 200_000_000L, 1));
-        assertTrue(guard.record(10_000_000_000L, 1));
+        boolean trippedDuring5Tps = false;
+        for (int i=1; i<=25; i++) {
+            if (guard.record(5_000_000_000L + i * 200_000_000L, 1)) {
+                trippedDuring5Tps = true;
+                break;
+            }
+        }
+        assertTrue(trippedDuring5Tps, "Rolling 5s guard must trip once trailing 5s TPS drops below 10");
         guard.reset(10_000_000_000L);
         for (int i=1; i<=49; i++) assertFalse(guard.record(10_000_000_000L + i * 100_000_000L, 90));
         assertTrue(guard.record(15_000_000_000L, 90));
