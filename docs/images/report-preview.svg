@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1152 354" width="1152" height="354" role="img" aria-labelledby="title desc">
+  <title id="title">StressBench · 4 人和 8 人档各三轮采样</title>
+  <desc id="desc">左图为平均及最低五秒 TPS，右图为每轮 MSPT 分布。8 人档第 2 轮最低五秒 TPS 为 13，最长 Tick 为 1509 毫秒。</desc>
+  <style>
+    text { font-family:"Microsoft YaHei UI","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#20353a }
+    .title { font-size:19px;font-weight:700 }
+    .legend { font-size:14px;fill:#405960 }
+    .grid { stroke:#e4ece8;stroke-width:1 }
+    .axis { fill:#52696f;font-family:Consolas,monospace;font-size:13px }
+    .ref-ok { stroke:#0f8b6d;stroke-dasharray:4 4;stroke-width:1.2 }
+    .ref-warn { stroke:#c66a22;stroke-dasharray:4 4;stroke-width:1.2 }
+    .ref-danger { stroke:#b42318;stroke-dasharray:3 3;stroke-width:1.2 }
+    .line-primary { stroke:#006456;stroke-width:2.2 }
+    .line-warn { stroke:#c66a22;stroke-width:1.8 }
+    .line-muted { stroke:#708990;stroke-width:1.6 }
+    .pt-primary { fill:#006456;stroke:#fff;stroke-width:1.4 }
+    .pt-warn { fill:#c66a22;stroke:#fff;stroke-width:1.2 }
+    .pt-danger { fill:#b42318 }
+    .spike-lbl { fill:#b42318;font-family:Consolas,monospace;font-weight:700;font-size:12px }
+  </style>
+  <rect width="1152" height="354" rx="15" fill="#f2f6f4"/>
+  <g transform="translate(14 0)">
+    <rect y="14" width="554" height="326" fill="#fff" stroke="#d7e1dc" rx="11"/>
+    <text x="24" y="49" class="title">TPS 变化</text>
+    <g transform="translate(15 58)">
+    <line x1="44" y1="202.0" x2="502" y2="202.0" class="grid"/>
+    <text x="38" y="206.0" class="axis" text-anchor="end">0</text>
+    <line x1="44" y1="156.5" x2="502" y2="156.5" class="grid"/>
+    <text x="38" y="160.5" class="axis" text-anchor="end">5</text>
+    <line x1="44" y1="111.0" x2="502" y2="111.0" class="grid"/>
+    <text x="38" y="115.0" class="axis" text-anchor="end">10</text>
+    <line x1="44" y1="65.5" x2="502" y2="65.5" class="grid"/>
+    <text x="38" y="69.5" class="axis" text-anchor="end">15</text>
+    <line x1="44" y1="20.0" x2="502" y2="20.0" class="grid"/>
+    <text x="38" y="24.0" class="axis" text-anchor="end">20</text>
+    <line x1="44" y1="24.6" x2="502" y2="24.6" class="ref-ok"/>
+    <line x1="44" y1="38.2" x2="502" y2="38.2" class="ref-warn"/>
+    <text x="44.0" y="226" class="axis" text-anchor="middle">4b</text>
+    <text x="135.6" y="226" class="axis" text-anchor="middle">4b#2</text>
+    <text x="227.2" y="226" class="axis" text-anchor="middle">4b#3</text>
+    <text x="318.8" y="226" class="axis" text-anchor="middle">8b</text>
+    <text x="410.4" y="226" class="axis" text-anchor="middle">8b#2</text>
+    <text x="502.0" y="226" class="axis" text-anchor="middle">8b#3</text>
+    <polyline fill="none" class="line-primary" points="44.0,20.0 135.6,20.0 227.2,20.0 318.8,29.1 410.4,33.3 502.0,21.2"/>
+    <polyline fill="none" class="line-warn" points="44.0,41.8 135.6,29.1 227.2,29.1 318.8,81.9 410.4,83.7 502.0,72.8"/>
+    <circle cx="44.0" cy="20.0" r="4.5" class="pt-primary"/>
+    <circle cx="44.0" cy="41.8" r="3.5" class="pt-warn"/>
+    <circle cx="135.6" cy="20.0" r="4.5" class="pt-primary"/>
+    <circle cx="135.6" cy="29.1" r="3.5" class="pt-warn"/>
+    <circle cx="227.2" cy="20.0" r="4.5" class="pt-primary"/>
+    <circle cx="227.2" cy="29.1" r="3.5" class="pt-warn"/>
+    <circle cx="318.8" cy="29.1" r="4.5" class="pt-primary"/>
+    <circle cx="318.8" cy="81.9" r="3.5" class="pt-warn"/>
+    <circle cx="410.4" cy="33.3" r="4.5" class="pt-primary"/>
+    <circle cx="410.4" cy="83.7" r="3.5" class="pt-warn"/>
+    <circle cx="502.0" cy="21.2" r="4.5" class="pt-primary"/>
+    <circle cx="502.0" cy="72.8" r="3.5" class="pt-warn"/>
+    </g>
+    <rect x="25" y="305" width="12" height="12" rx="3" fill="#006456"/><text x="44" y="317" class="legend">平均 TPS</text>
+    <rect x="148" y="305" width="12" height="12" rx="3" fill="#c66a22"/><text x="167" y="317" class="legend">最低 5 秒 TPS</text>
+  </g>
+  <g transform="translate(584 0)">
+    <rect y="14" width="554" height="326" fill="#fff" stroke="#d7e1dc" rx="11"/>
+    <text x="24" y="49" class="title">MSPT 分位数与最长 Tick（ms）</text>
+    <g transform="translate(15 58)">
+    <line x1="48" y1="202.0" x2="502" y2="202.0" class="grid"/>
+    <text x="42" y="206.0" class="axis" text-anchor="end">0</text>
+    <line x1="48" y1="157.5" x2="502" y2="157.5" class="grid"/>
+    <text x="42" y="161.5" class="axis" text-anchor="end">28</text>
+    <line x1="48" y1="113.0" x2="502" y2="113.0" class="grid"/>
+    <text x="42" y="117.0" class="axis" text-anchor="end">55</text>
+    <line x1="48" y1="68.5" x2="502" y2="68.5" class="grid"/>
+    <text x="42" y="72.5" class="axis" text-anchor="end">83</text>
+    <line x1="48" y1="24.0" x2="502" y2="24.0" class="grid"/>
+    <text x="42" y="28.0" class="axis" text-anchor="end">110</text>
+    <line x1="48" y1="121.1" x2="502" y2="121.1" class="ref-danger"/>
+    <line x1="48" y1="150.2" x2="502" y2="150.2" class="ref-ok"/>
+    <text x="48.0" y="226" class="axis" text-anchor="middle">4b</text>
+    <text x="138.8" y="226" class="axis" text-anchor="middle">4b#2</text>
+    <text x="229.6" y="226" class="axis" text-anchor="middle">4b#3</text>
+    <text x="320.4" y="226" class="axis" text-anchor="middle">8b</text>
+    <text x="411.2" y="226" class="axis" text-anchor="middle">8b#2</text>
+    <text x="502.0" y="226" class="axis" text-anchor="middle">8b#3</text>
+    <polyline fill="none" class="line-muted" points="48.0,152.9 138.8,154.0 229.6,154.3 320.4,133.4 411.2,130.4 502.0,146.4"/>
+    <polyline fill="none" class="line-primary" points="48.0,137.6 138.8,144.7 229.6,136.5 320.4,99.6 411.2,100.7 502.0,118.7"/>
+    <polyline fill="none" class="line-warn" points="48.0,115.1 138.8,131.9 229.6,117.8 320.4,66.7 411.2,59.1 502.0,103.4"/>
+    <circle cx="48.0" cy="137.6" r="4" class="pt-primary"/>
+    <polygon points="48.0,20.0 43.5,28.0 52.5,28.0" class="pt-danger"/>
+    <text x="48.0" y="17" class="spike-lbl" text-anchor="middle">▲268ms</text>
+    <circle cx="138.8" cy="144.7" r="4" class="pt-primary"/>
+    <polygon points="138.8,20.0 134.3,28.0 143.3,28.0" class="pt-danger"/>
+    <text x="138.8" y="17" class="spike-lbl" text-anchor="middle">▲185ms</text>
+    <circle cx="229.6" cy="136.5" r="4" class="pt-primary"/>
+    <polygon points="229.6,20.0 225.1,28.0 234.1,28.0" class="pt-danger"/>
+    <text x="229.6" y="17" class="spike-lbl" text-anchor="middle">▲221ms</text>
+    <circle cx="320.4" cy="99.6" r="4" class="pt-primary"/>
+    <polygon points="320.4,20.0 315.9,28.0 324.9,28.0" class="pt-danger"/>
+    <text x="320.4" y="17" class="spike-lbl" text-anchor="middle">▲571ms</text>
+    <circle cx="411.2" cy="100.7" r="4" class="pt-primary"/>
+    <polygon points="411.2,20.0 406.7,28.0 415.7,28.0" class="pt-danger"/>
+    <text x="411.2" y="17" class="spike-lbl" text-anchor="middle">▲1509ms</text>
+    <circle cx="502.0" cy="118.7" r="4" class="pt-primary"/>
+    <polygon points="502.0,20.0 497.5,28.0 506.5,28.0" class="pt-danger"/>
+    <text x="502.0" y="17" class="spike-lbl" text-anchor="middle">▲1009ms</text>
+    </g>
+    <rect x="25" y="305" width="12" height="12" rx="3" fill="#708990"/><text x="44" y="317" class="legend">均值</text>
+    <rect x="110" y="305" width="12" height="12" rx="3" fill="#006456"/><text x="129" y="317" class="legend">P95</text>
+    <rect x="191" y="305" width="12" height="12" rx="3" fill="#c66a22"/><text x="210" y="317" class="legend">P99</text>
+    <rect x="276" y="305" width="12" height="12" rx="3" fill="#b42318"/><text x="295" y="317" class="legend">50 ms 线与长尖峰</text>
+  </g>
+</svg>
